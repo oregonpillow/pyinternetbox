@@ -4,10 +4,13 @@ import re
 
 import requests
 
+from internetbox_client.resources.firewall import Firewall, _forwards_udp, _wireguard_port_taken
 from internetbox_client.utils.APIClient import APIClient
 from internetbox_client.utils.labels import disruptive, secret_result, write
 
 _ENDPOINT = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+# The server's UDP port on an Internet Box 4, before the router has made the server.
+_PORT = 51820
 
 
 class Wireguard(APIClient):
@@ -50,7 +53,13 @@ class Wireguard(APIClient):
         Returns:
             str: response content
 
+        Raises:
+            ValueError: if turning it on would turn on a server whose UDP port a port forwarding rule sends to a device,
+                as with set_server_enabled().
+
         """
+        if enable and (self._server() or {}).get("Enable"):
+            self._check_port()
         data = {"parameters": {"parameters": {"Enable": enable}}}
         return self.post("/sysbus/WireGuard:_set", data)
 
@@ -58,9 +67,14 @@ class Wireguard(APIClient):
     def set_server_enabled(self, enable: bool) -> str:
         """Turn the WireGuard VPN server on or off, like the WireGuard switch in the web UI's VPN settings.
 
-        While it's on, the router accepts WireGuard connections from the internet on port 51820 (ListenPort in
-        server_status()). Turning it off disconnects the VPN clients. Like the web UI, turning it on creates the server
-        first if the router doesn't have one yet.
+        While it's on, the router accepts WireGuard connections from the internet on its UDP port, ListenPort in
+        server_status() (51820 on an Internet Box 4). Turning it off disconnects the VPN clients. Like the web UI,
+        turning it on creates the server first if the router doesn't have one yet.
+
+        A port forwarding rule for that port can't be on at the same time, and the router doesn't reliably refuse it.
+        With such a rule, turning the server on has been seen to work without an error, the server taking the port only
+        once the device's connections ended, and the web UI sometimes says "Unknown Error". So turning the server on
+        is refused while such a rule is on: turn the rule off first with firewall.enable_port_forwarding().
 
         Args:
             enable (bool): True to turn the server on, False to turn it off.
@@ -68,9 +82,14 @@ class Wireguard(APIClient):
         Returns:
             str: response content
 
+        Raises:
+            ValueError: if WireGuard is off (see set_enabled()), or a port forwarding rule that's on sends the server's
+                UDP port to a device. Nothing is changed then.
+
         """
         self._check_available()
         if enable:
+            self._check_port()
             self._ensure_server()
         data = {"parameters": {"parameters": {"Enable": enable}}}
         return self.post("/sysbus/WireGuard/Server/default:_set", data)
@@ -116,7 +135,7 @@ class Wireguard(APIClient):
         # The web UI keeps the endpoint and the router's LAN address in ExtraData, and warns when the endpoint changes.
         self.post(
             "/sysbus/WireGuard/Server/default/Client:_add",
-            {"parameters": {"parameters": {"Alias": name, "ExtraData": f"{endpoint};{lan_ip}"}}},
+            {"parameters": {"parameters": {"Alias": name, "ExtraData": f"{endpoint};{lan_ip or ''}"}}},
         )
         try:
             data = {"parameters": {"parameters": {"Enable": True, "IntranetAccess": intranet_access}}}
@@ -185,6 +204,22 @@ class Wireguard(APIClient):
     def _server_names(self) -> list[str]:
         servers = json.loads(self.server_status()).get("status") or {}
         return [server["Alias"] for server in servers.values() if (server or {}).get("Alias")]
+
+    def _server(self) -> dict | None:
+        """The server named "default", which the other methods use, or None if the router has none yet."""
+        servers = json.loads(self.server_status()).get("status") or {}
+        return next((server for server in servers.values() if (server or {}).get("Alias") == "default"), None)
+
+    def _check_port(self) -> None:
+        """Raise if a port forwarding rule that's on sends the server's UDP port to a device.
+
+        The port is the server's ListenPort, or the Internet Box 4's for a server the router hasn't made yet.
+        """
+        port = (self._server() or {}).get("ListenPort") or _PORT
+        rules = json.loads(Firewall(self._sm).port_forwarding()).get("status") or {}
+        taken = [rule for rule in rules.values() if _forwards_udp(rule or {}, port)]
+        if taken:
+            raise ValueError(_wireguard_port_taken(taken, port))
 
     def _ensure_server(self) -> None:
         """Create the WireGuard server if the router has none yet, like the web UI the first time the VPN is used.

@@ -18,12 +18,12 @@ To also run destructive tests (write to the router)::
 Tests that change settings are marked ``@pytest.mark.destructive``. They leave the configuration as they found it:
 they write the current value back (LED brightness, Wi-Fi TX power, firewall levels and basic actions, UPnP, WPS, DNS
 servers for devices, the DNS cache switch, ping replies, WLAN-Box sync, 6 GHz power saving, the DynDNS and WireGuard
-switches), or create something temporary and delete it again (a disabled port forwarding rule, protocol forwarding
-rule, IPv6 pinhole, custom firewall rule and DynDNS host and a phone book contact named after ``DUMMY_RULE``, a
-WireGuard client, a static route to an unused network, and a device entry with a type and DNS name, IP address
-reservations on the home and guest networks, a schedule and its overrides, time limit and band steering exception for
-``FAKE_MAC``, which no real device uses). They skip rather than touch existing settings, e.g. a DMZ host or calls in
-the call list. Saving the log files replaces the ones saved on the router before.
+switches), or create something temporary and delete it again (a port forwarding rule to an unused address, on for a
+moment at most, a protocol forwarding rule, IPv6 pinhole, custom firewall rule and DynDNS host and a phone book contact
+named after ``DUMMY_RULE``, a WireGuard client, a static route to an unused network, and a device entry with a type and
+DNS name, IP address reservations on the home and guest networks, a schedule and its overrides, time limit and band
+steering exception for ``FAKE_MAC``, which no real device uses). They skip rather than touch existing settings, e.g. a
+DMZ host or calls in the call list. Saving the log files replaces the ones saved on the router before.
 
 Tests that interrupt the network for everyone, such as turning Wi-Fi off and on, writing the Wi-Fi names or channels,
 band steering switch or the router's DNS servers back, changing a Wi-Fi standard and back, saving a Wi-Fi schedule, or
@@ -511,6 +511,31 @@ class TestE2EDHCP:
             _forget(sm, fake_mac)  # also the device entry the router created for the reservation
         assert _uses(sm, fake_mac) == []
 
+    @pytest.mark.destructive
+    def test_change_static_lease(self, svc, sm, fake_mac):
+        """The router refuses a second reservation for a device, and changes the one it has in place."""
+
+        def leases() -> dict[str, str]:
+            return {lease["MACAddress"].upper(): lease["IPAddress"] for lease in json.loads(svc.static_leases())["status"]}
+
+        free = _free_addresses(sm)
+        if len(free) < 2:
+            pytest.skip("Fewer than 2 free LAN addresses outside the DHCP pool")
+        try:
+            with pytest.raises(ValueError, match="has no reserved IP address"):
+                svc.change_static_lease(fake_mac, free[0])
+            _no_errors(svc.add_static_lease(fake_mac, free[0]))
+            with pytest.raises(requests.HTTPError, match="Lease is already static"):
+                svc.add_static_lease(fake_mac, free[1])
+            assert leases()[fake_mac] == free[0]
+            _no_errors(svc.change_static_lease(fake_mac, free[1]))
+            assert leases()[fake_mac] == free[1]
+        finally:
+            if fake_mac in leases():
+                svc.delete_static_lease(fake_mac)
+            _forget(sm, fake_mac)
+        assert _uses(sm, fake_mac) == []
+
 
 # ── DNS ───────────────────────────────────────────────────────────────────────
 
@@ -795,6 +820,23 @@ class TestE2EFirewall:
             _no_errors(svc.set_port_forwarding(DUMMY_RULE, free_ip, "65001-65002", "65011", enabled=False))
             assert _port_forwards(svc)[rule_id][:4] == (False, "6,17", "65001-65002", "65011")
             _no_errors(svc.delete_port_forwarding(DUMMY_RULE))
+        finally:
+            if rule_id in _port_forwards(svc):
+                svc.delete_port_forwarding(rule_id)
+        assert _port_forwards(svc) == before
+
+    @pytest.mark.destructive
+    def test_enable_port_forwarding(self, svc, free_ip):
+        """Turn a disabled dummy rule on and off by its name and its ID: it keeps its ID and settings."""
+        rule_id = f"webui_{DUMMY_RULE}"
+        before = _port_forwards(svc)
+        assert rule_id not in before
+        try:
+            _no_errors(svc.set_port_forwarding(DUMMY_RULE, free_ip, "65001-65002", "65011", protocol="tcp", enabled=False))
+            assert _no_errors(svc.enable_port_forwarding(DUMMY_RULE))["status"] == rule_id
+            assert _port_forwards(svc)[rule_id] == (True, "6", "65001-65002", "65011", free_ip, DUMMY_RULE)
+            _no_errors(svc.enable_port_forwarding(rule_id, False))
+            assert _port_forwards(svc)[rule_id] == (False, "6", "65001-65002", "65011", free_ip, DUMMY_RULE)
         finally:
             if rule_id in _port_forwards(svc):
                 svc.delete_port_forwarding(rule_id)
@@ -1585,6 +1627,14 @@ class TestE2EWifi:
     def test_station_stats(self, svc, radio_id):
         _ok(svc.station_stats(radio_id))
 
+    def test_guest_station_stats(self, svc):
+        """The guest access points by name, e.g. "wlguest2": the router keeps no event log for guest devices."""
+        _, guest = svc._access_points()
+        if not guest:
+            pytest.skip("No guest Wi-Fi network")
+        for name in guest:
+            assert isinstance(json.loads(svc.station_stats(name))["status"], list)
+
     def test_guest_mibs(self, svc):
         _ok(svc.guest_mibs())
 
@@ -1648,6 +1698,10 @@ class TestE2EWifi:
             pytest.skip("Guest Wi-Fi is on with a timer, which this test couldn't restore")
         try:
             _no_errors(svc.set_enabled(False))
+            assert _payload(svc.status())["Enable"] is False
+            # The router would turn all of Wi-Fi back on with the guest Wi-Fi.
+            with pytest.raises(ValueError, match="Wi-Fi is off"):
+                svc.set_guest_enabled(True)
             assert _payload(svc.status())["Enable"] is False
         finally:
             svc.set_enabled(True)
@@ -1853,6 +1907,10 @@ class TestE2EWireguard:
         try:
             _no_errors(svc.set_server_enabled(True))
             assert enabled() is True
+        except ValueError as error:
+            if "port forwarding sends it to a device" not in str(error):
+                raise
+            pytest.skip(f"A port forwarding rule takes the server's port: {error}")
         finally:
             svc.set_server_enabled(False)
         assert enabled() is False

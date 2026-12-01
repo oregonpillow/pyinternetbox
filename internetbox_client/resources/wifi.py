@@ -2,6 +2,7 @@ import contextlib
 import itertools
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 import requests
@@ -150,6 +151,9 @@ class Wifi(APIClient):
         while the router applies the change, and must then reconnect with the new name and password. The guest network
         has its own settings: see set_guest_network().
 
+        Like the web UI, this saves all bands at once. A computer on the Wi-Fi may lose its connection then, so the
+        router's answer may not arrive, e.g. a timeout, although the change was made: see summary() once it's back.
+
         Args:
             ssid (str | None): network name, 2 to 32 letters, digits, spaces or symbols, e.g. "MyHome".
             password (str | None): 12 to 63 characters, with a lower-case letter, an upper-case letter, a digit and a
@@ -163,7 +167,7 @@ class Wifi(APIClient):
 
         Raises:
             ValueError: if a value would be refused by the web UI, or the router doesn't accept the change. Bands
-                changed before the router refused keep their new settings.
+                the router accepted keep their new settings.
 
         """
         if ssid is None and password is None and visible is None:
@@ -205,12 +209,18 @@ class Wifi(APIClient):
                         f"The {main[first]['Band']} and {main[second]['Band']} networks would have the same name but different "
                         "passwords. Give them the same password, or different names."
                     )
-        response = ""
-        for name, settings in new_settings.items():
-            response = self._set_wlan_config(name, settings)
-            if main[name]["Band"] == "5GHz":
-                self._copy_to_6ghz(settings)
-        return response
+        saves, copies = [], []
+        # Like the web UI, all bands are saved at once: a computer on one band may lose its connection as soon as that
+        # band has its new settings, and couldn't send the others after it.
+        with ThreadPoolExecutor(max_workers=2 * len(new_settings)) as pool:
+            for name, settings in new_settings.items():
+                saves.append(pool.submit(self._set_wlan_config, name, settings))
+                if main[name]["Band"] == "5GHz":
+                    copies.append(pool.submit(self._copy_to_6ghz, settings))
+        responses = [save.result() for save in saves]
+        for copy in copies:
+            copy.result()
+        return responses[-1]
 
     @disruptive
     def set_guest_network(self, ssid: str | None = None, password: str | None = None) -> str:
@@ -480,6 +490,10 @@ class Wifi(APIClient):
     def set_guest_enabled(self, enable: bool, hours: int = 0) -> str:
         """Turn the guest Wi-Fi on or off.
 
+        Turning it on needs Wi-Fi to be on: the web UI only offers the guest Wi-Fi then. While Wi-Fi is off, the router
+        accepts the guest Wi-Fi's switch, but turns all of Wi-Fi back on with it, which takes about 20 seconds (seen on
+        an Internet Box 4). So this refuses: turn Wi-Fi on first with set_enabled(True).
+
         Args:
             enable (bool): True to turn the guest network on, False to turn it off.
             hours (int): when turning it on, turn it off again automatically after this many hours.
@@ -488,7 +502,12 @@ class Wifi(APIClient):
         Returns:
             str: response content
 
+        Raises:
+            ValueError: if enable is True while Wi-Fi is off.
+
         """
+        if enable and not self._settings().get("Enable"):
+            raise ValueError("Wi-Fi is off, and the guest Wi-Fi can only be on with it. Turn on Wi-Fi first with set_enabled(True).")
         result = self.post("/sysbus/NMC/Guest:set", {"parameters": {"Enable": enable}})
         if enable:
             self.post("/sysbus/NMC/WlanTimer:setActivationTimer", {"parameters": {"InterfaceName": "guest", "Timeout": hours}})
@@ -584,19 +603,26 @@ class Wifi(APIClient):
         data = {"parameters": {}}
         return self.post(f"/sysbus/NeMo/Intf/wifi{id}_bcm:getPerAntennaRssi", data)
 
-    def station_stats(self, id: int) -> str:
-        """Get station statistics for a radio
+    def station_stats(self, id: int | str) -> str:
+        """The devices an access point has seen, and their traffic and signal since they last joined.
+
+        The list includes devices that have left ("Active": false).
 
         Args:
-            id (int): access point number, as in its name "wl{id}". Which band an access point serves differs between
-                routers: in lan.mibs(), "base" lists its radio (LLIntf) and "wlanradio" the radio's OperatingFrequencyBand.
+            id (int | str): access point number, as in its name "wl{id}", or its whole name, e.g. "wlguest2" for a
+                guest Wi-Fi. The names are under "wlanvap" in lan.mibs() (the home Wi-Fi's, e.g. wl0 and wl1) and in
+                guest_mibs() (the guest Wi-Fi's). Which band an access point serves differs between routers: in
+                lan.mibs(), "base" lists its radio (LLIntf) and "wlanradio" the radio's OperatingFrequencyBand.
 
         Returns:
             str: response content
 
         """
+        name = f"wl{id}" if isinstance(id, int) or id.isdigit() else id
+        if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+            raise ValueError(f'An access point is a number or a name such as "wlguest2", got {id!r}')
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/wl{id}:getStationStats", data)
+        return self.post(f"/sysbus/NeMo/Intf/{name}:getStationStats", data)
 
     def guest_mibs(self) -> str:
         """Get guest network MIBs"""

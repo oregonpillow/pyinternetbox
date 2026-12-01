@@ -14,11 +14,10 @@ A limited selection of methods are available without authentication, which means
 | PasswordRecovery.status | `ibox.password_recovery.status()` | `ibox password-recovery status` |
 | Static.settings         | `ibox.static.settings()`          | `ibox static settings`          |
 | Static.translations     | `ibox.static.translations()`      | `ibox static translations`      |
-| Sysbus.gpios            | `ibox.sysbus.gpios()`             | `ibox sysbus gpios`             |
+| Sysbus.gpio             | `ibox.sysbus.gpio()`              | `ibox sysbus gpio`              |
 | Sysbus.mibs             | `ibox.sysbus.mibs()`              | `ibox sysbus mibs`              |
 | Sysbus.veip             | `ibox.sysbus.veip()`              | `ibox sysbus veip`              |
 | Sysbus.veip_mibs        | `ibox.sysbus.veip_mibs()`         | `ibox sysbus veip-mibs`         |
-| Sysbus.net_dev_stats    | `ibox.sysbus.net_dev_stats()`     | `ibox sysbus net-dev-stats`     |
 | Voice.status            | `ibox.voice.status()`             | `ibox voice status`             |
 | Voice.trunks            | `ibox.voice.trunks()`             | `ibox voice trunks`             |
 | Wifi.status             | `ibox.wifi.status()`              | `ibox wifi status`              |

@@ -4,6 +4,8 @@ import re
 import time
 from typing import Literal
 
+import requests
+
 from internetbox_client.utils.APIClient import APIClient
 from internetbox_client.utils.helpers import normalize_mac
 from internetbox_client.utils.labels import disruptive, write
@@ -58,6 +60,40 @@ def _rule_ports(rule: dict) -> tuple[int, int]:
 def _rule_device(chain: str, rule: dict) -> str:
     """The device a rule applies to, or "" for all devices: the target of inbound rules, the source of outbound ones."""
     return (rule.get("DestinationMACAddress") if chain == "Custom_V6In" else rule.get("SourceMACAddress")) or ""
+
+
+def _ports(port: int | str | None) -> tuple[int, int] | None:
+    """A port or a range as (first, last), or None if it isn't one."""
+    try:
+        return _port_range(str(port))
+    except ValueError:
+        return None
+
+
+def _forwards_udp(rule: dict, port: int) -> bool:
+    """Whether a port forwarding rule is on and sends this UDP port from the internet to a device."""
+    ports = _ports(rule.get("ExternalPort"))
+    return bool(rule.get("Enable")) and "17" in str(rule.get("Protocol")).split(",") and ports is not None and ports[0] <= port <= ports[1]
+
+
+def _wireguard_port_taken(rules: list[dict], port: int) -> str:
+    """Why the router's WireGuard server can't have UDP *port*: the port forwarding *rules* that send it to a device."""
+    found = []
+    for rule in rules:
+        name = rule.get("Description") or rule.get("Id")
+        opened = ", which the device opened itself with UPnP" if rule.get("Origin") == "upnp" else ""
+        found.append(f"{name!r} to {rule.get('DestinationIPAddress')}{opened}")
+    upnp = (
+        " A device that opened the port itself may open it again while UPnP is on (see firewall.set_upnp_enabled())."
+        if any(rule.get("Origin") == "upnp" for rule in rules)
+        else ""
+    )
+    first = rules[0].get("Description") or rules[0].get("Id")
+    return (
+        f"The WireGuard server needs UDP port {port}, but port forwarding sends it to a device: {'; '.join(found)}. The "
+        "router doesn't reliably refuse this: the server or the rule may stop working without an error. Turn the rule "
+        f"off first, e.g. with firewall.enable_port_forwarding({first!r}, False).{upnp}"
+    )
 
 
 def _rule_summary(chain: str, rule_id: str, rule: dict) -> dict:
@@ -204,12 +240,18 @@ class Firewall(APIClient):
         Returns:
             str: response content, including the stored rule
 
+        Raises:
+            ValueError: if the rule would send the UDP port of the router's WireGuard VPN server to a device while the
+                server is on. The router doesn't reliably refuse this, and the server or the rule may stop working.
+
         """
         if protocol not in _PROTOCOLS:
             raise ValueError(f"protocol must be one of {list(_PROTOCOLS)}, got {protocol!r}")
         external_port, internal_port = str(external_port), str(internal_port or external_port)
         if "-" in internal_port and internal_port != external_port:
             raise ValueError(f"internal_port must be a single port or the same range as external_port, got {internal_port!r}")
+        if enabled and protocol != "tcp":
+            self._check_wireguard_port(external_port)
         data = {
             "parameters": {
                 "id": name,
@@ -226,6 +268,49 @@ class Firewall(APIClient):
             }
         }
         result = self.post("/sysbus/Firewall:setPortForwarding", data)
+        self._commit()
+        return result
+
+    @write
+    def enable_port_forwarding(self, name: str, enable: bool = True) -> str:
+        """Turn a port forwarding rule on or off, like its switch in the web UI.
+
+        The rule keeps its other settings, unlike with set_port_forwarding(). As in the web UI, this also works for
+        ports that devices opened themselves with UPnP. Rules the web UI doesn't show, e.g. the router's own, are
+        refused.
+
+        Args:
+            name (str): rule name, or its ID, as listed by port_forwarding() (e.g. "webui_minecraft").
+            enable (bool): True to turn the rule on, False to turn it off. Default is True.
+
+        Returns:
+            str: response content, including the stored rule
+
+        Raises:
+            ValueError: if there's no such rule, the web UI doesn't show it, or turning it on would send the UDP port of
+                the router's WireGuard VPN server to a device while the server is on.
+
+        """
+        rule_id, rule = self._port_forwarding_named(name)
+        if enable and "17" in str(rule.get("Protocol")).split(","):
+            self._check_wireguard_port(rule.get("ExternalPort"))
+        parameters = {
+            "id": rule_id,
+            "description": rule.get("Description") or "",
+            "persistent": True,
+            "origin": rule["Origin"],
+            "sourceInterface": rule.get("SourceInterface") or "data",
+            "sourcePrefix": rule.get("SourcePrefix") or "",
+            "enable": enable,
+            "protocol": rule.get("Protocol"),
+            "destinationIPAddress": rule.get("DestinationIPAddress"),
+            "internalPort": rule.get("InternalPort"),
+            "externalPort": rule.get("ExternalPort"),
+        }
+        if rule["Origin"] == "upnp":  # like the web UI
+            parameters["sourcePrefix"] = ""
+            parameters["UPnPV1Compat"] = True
+        result = self.post("/sysbus/Firewall:setPortForwarding", {"parameters": parameters})
         self._commit()
         return result
 
@@ -629,6 +714,55 @@ class Firewall(APIClient):
     def _commit(self) -> None:
         """Apply saved rule changes, as the web UI does after changing a rule."""
         self.post("/sysbus/Firewall:commit", {"parameters": {}})
+
+    def _port_forwarding_named(self, name: str) -> tuple[str, dict]:
+        """The port forwarding rule the web UI shows with this name or ID, as (ID, rule)."""
+        found = json.loads(self.port_forwarding()).get("status") or {}
+        rules = {rule_id: rule for rule_id, rule in found.items() if (rule or {}).get("Origin") in ("webui", "upnp")}
+        for rule_id in (name, f"webui_{name}"):
+            if rule_id in rules:
+                return rule_id, rules[rule_id]
+        named = [(rule_id, rule) for rule_id, rule in rules.items() if rule.get("Description") == name]
+        if len(named) > 1:
+            ids = ", ".join(repr(rule_id) for rule_id, _ in named)
+            raise ValueError(f"Several port forwarding rules are named {name!r}: give the ID of one of them: {ids}.")
+        if not named:
+            if name in found:
+                raise ValueError(
+                    f"The port forwarding rule {name!r} wasn't made in the web UI or with UPnP (its origin is "
+                    f"{found[name].get('Origin')!r}), and the web UI doesn't show it."
+                )
+            names = ", ".join(repr(rule.get("Description") or rule_id) for rule_id, rule in rules.items()) or "none"
+            raise ValueError(f"There's no port forwarding rule named {name!r}. The rules are: {names}.")
+        return named[0]
+
+    def _check_wireguard_port(self, external_port: str | None) -> None:
+        """Raise if the router's WireGuard VPN server is on and uses a UDP port in *external_port*.
+
+        The router doesn't reliably refuse a port forwarding rule for that port. With one, turning the server on
+        sometimes works without an error, and the server only takes the port once the device's connections end. The
+        web UI sometimes says "Unknown Error" then.
+        """
+        ports = _ports(external_port)
+        if ports is None:
+            return  # the router refuses it
+        try:
+            apps = json.loads(self.post("/sysbus/WireGuard:_get", {"parameters": {}})).get("status") or {}
+            if not any((app or {}).get("Enable") for app in apps.values()):
+                return
+            servers = json.loads(self.post("/sysbus/WireGuard/Server:_get", {"parameters": {}})).get("status") or {}
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code == 404:  # a router without WireGuard
+                return
+            raise
+        for server in servers.values():
+            port = (server or {}).get("ListenPort")
+            if (server or {}).get("Enable") and isinstance(port, int) and ports[0] <= port <= ports[1]:
+                raise ValueError(
+                    f"The router's WireGuard VPN server is on and needs UDP port {port}, so port forwarding can't send it to "
+                    "a device. Forward only TCP, or another port, or turn the VPN server off first with "
+                    "wireguard.set_server_enabled(False)."
+                )
 
 
 def _named(rules: list[tuple[str, str, dict]], name: str) -> tuple[str, str, dict] | None:

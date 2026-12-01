@@ -5,7 +5,7 @@ import re
 
 import requests
 
-from internetbox_client.resources.dhcp import DHCP
+from internetbox_client.resources.dhcp import DHCP, _POOLS, _reserved
 from internetbox_client.resources.mst import MST, _mst_id
 from internetbox_client.resources.scheduler import WEEK, Scheduler, _schedule_info
 from internetbox_client.utils.APIClient import APIClient
@@ -285,7 +285,9 @@ class Devices(APIClient):
         """Remove an offline device from the device list, like the delete button in the web UI.
 
         As in the web UI, this also deletes the device's IP address reservation, internet access schedule and daily
-        time limit. If the device connects again, it shows up as a new device.
+        time limit. Unlike the web UI, which only looks at the home network's reservations, it also deletes a
+        reservation on the guest Wi-Fi (see dhcp.add_static_lease()). If the device connects again, it shows up as a
+        new device.
 
         Args:
             mac (str): device MAC address.
@@ -301,10 +303,11 @@ class Devices(APIClient):
         device = json.loads(self.post("/ws", {"service": f"Devices.Device.{mac}", "method": "get", "parameters": {}}))
         if (device.get("status") or {}).get("Active"):
             raise ValueError(f"{mac} is connected. Only offline devices can be removed; a connected one would reappear straight away.")
-        # The reservation goes first: deleting it after the device brings the device back.
+        # The reservations go first: deleting one after the device brings the device back.
         dhcp = DHCP(self._sm)
-        if any(lease["MACAddress"].upper() == mac for lease in json.loads(dhcp.static_leases())["status"]):
-            dhcp.delete_static_lease(mac)
+        for pool in _POOLS:
+            if mac in _reserved(dhcp.static_leases(pool)):
+                dhcp.delete_static_lease(mac, pool)
         Scheduler(self._sm).remove_device_schedule(mac)
         mst = MST(self._sm)
         if _has_time_limit(mst, mac):
@@ -328,7 +331,7 @@ class Devices(APIClient):
 
     @write
     def block(self, mac: str) -> str:
-        """Block a device's internet access, like the web UI's "Internet access blocked" switch.
+        """Block a device's internet access, like the web UI's "Internet block" switch.
 
         This turns the device's parental controls on. A device without an access schedule gets one that blocks it all
         week. A device with a schedule (see scheduler.set_device_schedule) is only blocked when that schedule says so,
@@ -346,7 +349,7 @@ class Devices(APIClient):
 
     @write
     def unblock(self, mac: str) -> str:
-        """Restore a device's internet access, like turning off the web UI's "Internet access blocked" switch.
+        """Restore a device's internet access, like turning off the web UI's "Internet block" switch.
 
         This turns off the device's access schedule and daily time limit. Both are kept, so block() brings them back.
 

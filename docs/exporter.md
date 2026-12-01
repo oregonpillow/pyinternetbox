@@ -44,15 +44,16 @@ scrape_configs:
 
 ## Traffic metrics: which one to use
 
-The router exposes several traffic figures that look similar but measure different things. `rx`/`tx` are always from the
-**router's point of view**: `rx` is what the router _received_ on that interface, `tx` is what it _sent_.
+The router exposes several traffic figures that look similar but measure different things. `rx`/`tx` are from the
+**router's point of view**: `rx` is what the router _received_ on that interface, `tx` is what it _sent_. The per-device
+totals are the exception: their `rx`/`tx` are from the **device's point of view**.
 
-| Metric                                                                                    | Interface                       | What it counts                                                                                                  | `rx` means                               | `tx` means                                 | Type                                  | Includes wired devices  | Includes traffic between home devices |
-| ----------------------------------------------------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------ | ------------------------------------- | ----------------------- | ------------------------------------- |
-| `internetbox_wan_rx_bytes_total` / `internetbox_wan_tx_bytes_total`                       | `veip0` (XGS-PON fibre, WAN)    | All traffic between your home and the internet, from every device                                               | **Downloaded** from the internet         | **Uploaded** to the internet               | Counter (bytes since router boot)     | ✅                      | ❌                                    |
-| `internetbox_wifi_rx_bytes_total` / `internetbox_wifi_tx_bytes_total`                     | `wl0` (5 GHz), `wl1` (2.4 GHz)  | All traffic over each Wi-Fi radio, to the internet _and_ to other devices at home                               | Sent **by Wi-Fi devices** (their upload) | Sent **to Wi-Fi devices** (their download) | Counter (bytes since router boot)     | ❌                      | ✅ (Wi-Fi devices only)               |
-| `internetbox_device_rx_bandwidth_last{day,week,month}_bytes` / `…_tx_…`                   | Per device (router device list) | The router's own per-device usage over a **rolling** window (last 24 h / 7 d / 30 d), recalculated about hourly | Received from the device                 | Sent to the device                         | Gauge (rolling total, goes up & down) | ❌ (Wi-Fi devices only) | ❓ not verified                       |
-| `internetbox_veip_downstream_curr_rate_kbps` / `internetbox_veip_upstream_curr_rate_kbps` | `veip0` (XGS-PON fibre, WAN)    | The **link speed** the fibre connection is synced at (capacity), not traffic. Constant unless the link resyncs  | –                                        | –                                          | Gauge (kbps)                          | –                       | –                                     |
+| Metric                                                                                    | Interface                       | What it counts                                                                                                            | `rx` means                               | `tx` means                                 | Type                                  | Includes wired devices  | Includes traffic between home devices |
+| ----------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------ | ------------------------------------- | ----------------------- | ------------------------------------- |
+| `internetbox_wan_rx_bytes_total` / `internetbox_wan_tx_bytes_total`                       | `veip0` (XGS-PON fibre, WAN)    | All traffic between your home and the internet, from every device                                                         | **Downloaded** from the internet         | **Uploaded** to the internet               | Counter (bytes since router boot)     | ✅                      | ❌                                    |
+| `internetbox_wifi_rx_bytes_total` / `internetbox_wifi_tx_bytes_total`                     | `wl0` (5 GHz), `wl1` (2.4 GHz)  | All traffic over each Wi-Fi radio, to the internet _and_ to other devices at home                                         | Sent **by Wi-Fi devices** (their upload) | Sent **to Wi-Fi devices** (their download) | Counter (bytes since router boot)     | ❌                      | ✅ (Wi-Fi devices only)               |
+| `internetbox_device_rx_bandwidth_last{day,week,month}_bytes` / `…_tx_…`                   | Per device (router device list) | The router's own per-device usage over a **rolling** window (last 24 h / 7 d / 30 d), recalculated about every 10 minutes | **Downloaded** by the device             | **Uploaded** by the device                 | Gauge (rolling total, goes up & down) | ❌ (Wi-Fi devices only) | ❓ not verified                       |
+| `internetbox_veip_downstream_curr_rate_kbps` / `internetbox_veip_upstream_curr_rate_kbps` | `veip0` (XGS-PON fibre, WAN)    | The **link speed** the fibre connection is synced at (capacity), not traffic. Constant unless the link resyncs            | –                                        | –                                          | Gauge (kbps)                          | –                       | –                                     |
 
 Notes:
 
@@ -64,8 +65,11 @@ Notes:
 - The router's `bridge` interface is **not** exported: it only sees traffic routed through the router (i.e. internet
   traffic, counted again from the LAN side with `rx`/`tx` swapped), so it duplicates the WAN counters.
 - Counters restart from zero when the Internet Box reboots; Prometheus' `rate()` and `increase()` handle this.
-- The per-device rolling totals are only reported for Wi-Fi devices. The direction of their `rx`/`tx` follows the
-  router's naming and has not been independently verified.
+- The per-device rolling totals are only reported for Wi-Fi devices, the guest Wi-Fi's included. Their `rx` is what the
+  device downloaded: it matches the `RxBytes` of the device's event log (`ibox events log <mac>`), which is what the
+  access point sent to the device. The three totals change together, about every 10 minutes (sometimes 20), and can run
+  up to a quarter of an hour behind. Now and then the last day's total drops by about half for one update, then comes
+  back.
 
 ## DNS query metrics
 

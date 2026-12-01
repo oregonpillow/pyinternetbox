@@ -123,39 +123,39 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
                         name="internetbox_device_rx_bandwidth_lastday_bytes",
                         value=bandwidth_type["RxBytes"],
                         labels={**labels, "Id": "Last1Day"},
-                        description="Bandwidth received from device in bytes over the last day",
+                        description="Data the device downloaded over the last day, in bytes",
                     )
                     col.update_gauge(
                         name="internetbox_device_tx_bandwidth_lastday_bytes",
                         value=bandwidth_type["TxBytes"],
                         labels={**labels, "Id": "Last1Day"},
-                        description="Bandwidth transmitted by device in bytes over the last day",
+                        description="Data the device uploaded over the last day, in bytes",
                     )
                 elif bandwidth_type["Id"] == "Last1Week":
                     col.update_gauge(
                         name="internetbox_device_rx_bandwidth_lastweek_bytes",
                         value=bandwidth_type["RxBytes"],
                         labels={**labels, "Id": "Last1Week"},
-                        description="Bandwidth received from device in bytes over the last week",
+                        description="Data the device downloaded over the last week, in bytes",
                     )
                     col.update_gauge(
                         name="internetbox_device_tx_bandwidth_lastweek_bytes",
                         value=bandwidth_type["TxBytes"],
                         labels={**labels, "Id": "Last1Week"},
-                        description="Bandwidth transmitted by device in bytes over the last week",
+                        description="Data the device uploaded over the last week, in bytes",
                     )
                 elif bandwidth_type["Id"] == "Last1Month":
                     col.update_gauge(
                         name="internetbox_device_rx_bandwidth_lastmonth_bytes",
                         value=bandwidth_type["RxBytes"],
                         labels={**labels, "Id": "Last1Month"},
-                        description="Bandwidth received from device in bytes over the last month",
+                        description="Data the device downloaded over the last month, in bytes",
                     )
                     col.update_gauge(
                         name="internetbox_device_tx_bandwidth_lastmonth_bytes",
                         value=bandwidth_type["TxBytes"],
                         labels={**labels, "Id": "Last1Month"},
-                        description="Bandwidth transmitted by device in bytes over the last month",
+                        description="Data the device uploaded over the last month, in bytes",
                     )
 
             for user_agent in device.get("UserAgents", []):

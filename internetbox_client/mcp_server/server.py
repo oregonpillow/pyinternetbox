@@ -26,7 +26,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from internetbox_client import InternetBoxClient, __version__
+from internetbox_client import InternetBoxClient, LoginBlockedError, LoginRefusedError, __version__
 from internetbox_client.mcp_server.catalog import Function, functions, groups
 from internetbox_client.mcp_server.metrics import MetricsSender
 from internetbox_client.resources.scheduler import WEEK
@@ -161,11 +161,16 @@ def _friendly(exc: Exception, host: str) -> str:
         return f"The router at {host} accepted the connection but didn't answer in time."
     if isinstance(exc, requests.exceptions.ConnectionError):
         return f"Could not connect to the router at {host}: {exc}"
+    if isinstance(exc, LoginBlockedError):
+        return f"Too many wrong passwords: the router at {host} blocks logins for {exc.wait} s. Try again after that."
+    if isinstance(exc, LoginRefusedError):
+        return (
+            f"The router at {host} refused the login: the router password (IB_PASSWORD) or user name (IB_USERNAME) is wrong. "
+            "It isn't sent again until the MCP server restarts, so the router doesn't block logins: correct it, then restart "
+            "the MCP server."
+        )
     if isinstance(exc, requests.exceptions.HTTPError):
-        message = f"The router rejected the request: {exc}"
-        if exc.response is not None and exc.response.status_code == 401:
-            message += "\nIf every request fails like this, the router password (IB_PASSWORD) is wrong."
-        return message
+        return f"The router rejected the request: {exc}"
     if isinstance(exc, ValueError):  # invalid input caught by the library, e.g. a malformed MAC address
         return str(exc)
     return f"{type(exc).__name__}: {exc}"
@@ -698,7 +703,7 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
     def set_device_internet_access(
         ctx: Context, device: Device, allowed: Annotated[bool, Field(description="False blocks the device, True allows it again.")]
     ) -> str:
-        """Block or allow a device's internet access, like the web interface's "Internet access blocked" switch.
+        """Block or allow a device's internet access, like the web interface's "Internet block" switch.
         Blocking turns the device's parental controls on: a device without an access schedule is blocked all week, one
         with a schedule only when the schedule says so. Allowing turns them off, and keeps the schedule."""
         found = find_device(device)
@@ -772,8 +777,12 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
     def set_fixed_ip(
         ctx: Context, device: Device, ip: Annotated[str, Field(description='An IPv4 address in the home network, e.g. "192.168.1.20".')]
     ) -> str:
-        """Reserve an IP address for a device, so it always gets the same one. It gets it when it next reconnects."""
+        """Reserve an IP address for a device, so it always gets the same one, or change the one it has. It gets it
+        when it next reconnects."""
         found = find_device(device)
+        leases = json.loads(client.dhcp.static_leases()).get("status") or []
+        if any((lease or {}).get("MACAddress", "").upper() == found["mac"] for lease in leases):
+            return done(f"Changed the reserved IP address of {label(found)} to {ip}.", client.dhcp.change_static_lease(found["mac"], ip))
         return done(f"Reserved {ip} for {label(found)}.", client.dhcp.add_static_lease(found["mac"], ip))
 
     add(set_fixed_ip, "write", "dhcp.add_static_lease")

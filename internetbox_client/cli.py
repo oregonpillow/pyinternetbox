@@ -16,7 +16,7 @@ import requests
 import typer
 
 from internetbox_client import PROJECT_NAME, PROJECT_URL, __version__
-from internetbox_client.utils.APIClient import APIClient
+from internetbox_client.utils.APIClient import APIClient, LoginBlockedError, LoginRefusedError
 from internetbox_client.utils.confirmations import QUESTIONS
 
 if TYPE_CHECKING:
@@ -78,6 +78,14 @@ _DEFAULT_HOST_HINT = (
     "Custom DNS servers (Pi-hole, AdGuard, 1.1.1.1, ...) return Swisscom's public address instead. "
     "Check with `getent hosts internetbox.swisscom.ch` (Linux) or pass the router IP, e.g. --host 192.168.1.1."
 )
+_LOGIN_REFUSED = (
+    "The router at {host} refused the login. Check the password (IB_PASSWORD or --password) "
+    "and the user name (IB_USERNAME or --username, default admin)."
+)
+
+
+def _login_blocked(exc: LoginBlockedError) -> str:
+    return f"Too many wrong passwords: the router at {_hostname} blocks logins for {exc.wait} s. Try again after that."
 
 
 @contextlib.contextmanager
@@ -85,6 +93,10 @@ def _friendly_errors() -> Iterator[None]:
     """Turn network failures into a short explanation instead of a traceback."""
     try:
         yield
+    except LoginBlockedError as exc:
+        _fail(_login_blocked(exc))
+    except LoginRefusedError:
+        _fail(_LOGIN_REFUSED.format(host=_hostname))
     except requests.exceptions.SSLError as exc:
         _fail(f"SSL error talking to {_hostname}: {exc}\nUse --insecure / -k to skip certificate verification.")
     except requests.exceptions.ReadTimeout:
@@ -377,12 +389,11 @@ def export(
     # keep going: the collectors log in when it's back.
     try:
         client._sm._ensure_authenticated()
+    except LoginBlockedError as exc:
+        _fail(_login_blocked(exc))
+    except LoginRefusedError:
+        _fail(_LOGIN_REFUSED.format(host=_hostname))
     except requests.exceptions.RequestException as exc:
-        if exc.response is not None and exc.response.status_code == 401:
-            _fail(
-                f"The router at {_hostname} refused the login. Check the password (IB_PASSWORD or --password) "
-                "and the user name (IB_USERNAME or --username, default admin)."
-            )
         typer.echo(f"Could not log in to the router yet, trying again every {interval}s: {exc}", err=True)
 
     collector = InternetBoxCollector(client, interval=interval)

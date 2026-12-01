@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import ipaddress
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable
@@ -96,6 +97,49 @@ def _router_errors(response: requests.Response) -> str:
         return ""
 
 
+class LoginRefusedError(requests.HTTPError):
+    """The router refused the login: the password or the user name is wrong.
+
+    The password isn't sent again after that, see :class:`SessionManager`.
+    """
+
+    def __init__(self, response: requests.Response | None = None) -> None:
+        super().__init__(
+            "The router refused the login: the password or the user name is wrong. They aren't sent again: after 5 wrong "
+            "passwords in a row, the router blocks logins for a while.",
+            response=response,
+        )
+
+
+class LoginBlockedError(requests.HTTPError):
+    """The router blocks logins for a while, after too many wrong passwords in a row (5 on an Internet Box 4).
+
+    Attributes:
+        wait (int): seconds until the router accepts logins again.
+    """
+
+    def __init__(self, wait: int, response: requests.Response | None = None) -> None:
+        self.wait = wait
+        super().__init__(f"Too many wrong passwords: the router blocks logins for {wait} s. Try again after that.", response=response)
+
+
+def _login_wait(response: requests.Response) -> int | None:
+    """The seconds a login's answer says logins are blocked for, or None if they aren't.
+
+    Like the web UI: a blocked login's answer has the wait as "waittime" in its first error, whatever its HTTP status.
+    A wrong password's answer has no errors.
+    """
+    try:
+        wait = response.json()["errors"][0]["waittime"]
+    except (LookupError, TypeError, ValueError):
+        return None
+    if isinstance(wait, str) and wait.strip().isdigit():
+        wait = int(wait)
+    if isinstance(wait, bool) or not isinstance(wait, int | float):
+        return None
+    return max(0, math.ceil(wait))
+
+
 class SessionManager:
     """Manages a single authenticated session to the Internet Box.
 
@@ -105,6 +149,12 @@ class SessionManager:
     session cookie are stored and sent with every subsequent request.
     When the router ends the session, e.g. after a while without requests,
     the next request logs in again. Threads sharing an instance log in once.
+
+    A password the router refused isn't sent again: after 5 wrong passwords
+    in a row, the router blocks logins for a while, and a process that runs
+    for long would get there on its own, e.g. after the router's password was
+    changed. Later requests raise :class:`LoginRefusedError` at once, without
+    asking the router. A new instance tries again.
 
     Supports the context-manager protocol so sessions are automatically
     closed on exit.
@@ -133,6 +183,7 @@ class SessionManager:
         self.auth_url = urljoin(self.base_url, "ws")
         # Held while logging in, so threads sharing the session log in once instead of replacing each other's session.
         self._login_lock = threading.Lock()
+        self._refused: requests.Response | None = None  # the answer to a refused password, which isn't sent again
 
     def _ensure_authenticated(self) -> None:
         """Authenticate lazily on the first request that requires auth."""
@@ -143,6 +194,16 @@ class SessionManager:
                 self._login()
 
     def _login(self) -> None:
+        """Log in, and keep the session's context ID.
+
+        Raises:
+            LoginBlockedError: if the router blocks logins for a while, after too many wrong passwords.
+            LoginRefusedError: if the router refused the password, now or before.
+            requests.HTTPError: if the router refuses the login for another reason.
+        """
+        if self._refused is not None:
+            raise LoginRefusedError(response=self._refused)
+
         self.session.headers.update({"Content-Type": "application/x-sah-ws-4-call+json", "Authorization": "X-Sah-Login"})
 
         login_data = {
@@ -152,6 +213,11 @@ class SessionManager:
         }
 
         login_response = self.session.post(url=self.auth_url, json=login_data, timeout=self.timeout)
+        if (wait := _login_wait(login_response)) is not None:
+            raise LoginBlockedError(wait, response=login_response)
+        if login_response.status_code == 401:
+            self._refused = login_response
+            raise LoginRefusedError(response=login_response)
         login_response.raise_for_status()
 
         context_id = login_response.json()["data"]["contextID"]
@@ -213,6 +279,8 @@ class SessionManager:
         the request, so resending it is safe.
 
         Raises:
+            LoginRefusedError: if the router refused the password, now or before.
+            LoginBlockedError: if the router blocks logins for a while, after too many wrong passwords.
             requests.HTTPError: if the router refuses the request. The message ends with the reasons the router gave,
                 if any, e.g. "Router says: Invalid port-range (InternalPort, ExternalPort)".
         """

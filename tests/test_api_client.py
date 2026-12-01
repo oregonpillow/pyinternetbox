@@ -15,6 +15,8 @@ from internetbox_client.utils.APIClient import (
     TRANSFER_TIMEOUT,
     _NO_AUTH_HEADERS,
     APIClient,
+    LoginBlockedError,
+    LoginRefusedError,
     SessionManager,
     normalize_hostname,
 )
@@ -77,6 +79,7 @@ class TestSessionManagerInit:
 
     def _make_login_response(self, context_id: str = "ctx-123") -> MagicMock:
         resp = MagicMock(spec=requests.Response)
+        resp.status_code = 200
         resp.json.return_value = {"data": {"contextID": context_id}}
         resp.raise_for_status = MagicMock()
         return resp
@@ -331,7 +334,7 @@ class TestSessionManagerLoginAgain:
 
     def test_a_failed_login_raises(self, sm: SessionManager) -> None:
         sm.session.send.side_effect = [_REFUSED, _LOGOUT, _response(401)]
-        with pytest.raises(requests.HTTPError, match="401"):
+        with pytest.raises(LoginRefusedError):
             sm.post("/sysbus/DNS:get")
         assert sm.session.send.call_count == 3
 
@@ -383,6 +386,80 @@ class TestSessionManagerLoginAgain:
             first.join(5)
             second.join(5)
         assert login.call_count == 1
+
+
+class TestLoginRefused:
+    """A wrong password is sent once: after 5 in a row, the router blocks logins for a while."""
+
+    WRONG_PASSWORD = _response(401, b'{"status": 1, "data": {}}')  # as seen on an Internet Box 4
+
+    @staticmethod
+    def _blocked(status: int, wait: object = 15) -> requests.Response:
+        body = {"status": None, "errors": [{"error": 13, "description": "Permission denied", "info": "", "waittime": wait}]}
+        return _response(status, json.dumps(body).encode())
+
+    @pytest.fixture()
+    def sm(self) -> SessionManager:
+        sm = SessionManager(hostname="192.0.2.1", ssl_verify=False)
+        sm.session.send = MagicMock()
+        return sm
+
+    def test_a_wrong_password_is_sent_once(self, sm: SessionManager) -> None:
+        sm.session.send.side_effect = [self.WRONG_PASSWORD]
+        with pytest.raises(LoginRefusedError) as first:
+            sm.post("/sysbus/DNS:get")
+        with pytest.raises(LoginRefusedError) as second:
+            sm.get("/sysbus/NMC/Wifi")
+        assert sm.session.send.call_count == 1
+        assert first.value.response.status_code == second.value.response.status_code == 401
+        assert isinstance(second.value, requests.HTTPError)
+        assert "the password or the user name is wrong" in str(second.value)
+
+    def test_a_password_refused_when_logging_in_again_is_not_sent_again(self, sm: SessionManager) -> None:
+        sm.context_id = "ctx-1"
+        sm.session.send.side_effect = [_REFUSED, _LOGOUT, self.WRONG_PASSWORD]
+        with pytest.raises(LoginRefusedError):
+            sm.post("/sysbus/DNS:get")
+        with pytest.raises(LoginRefusedError):
+            sm.post("/sysbus/DNS:get")
+        assert sm.session.send.call_count == 3
+
+    def test_a_new_session_manager_tries_again(self, sm: SessionManager) -> None:
+        sm.session.send.side_effect = [self.WRONG_PASSWORD]
+        with pytest.raises(LoginRefusedError):
+            sm.post("/sysbus/DNS:get")
+        other = SessionManager(hostname="192.0.2.1", ssl_verify=False)
+        other.session.send = MagicMock(side_effect=[_login_response("ctx-2"), _response(200, b"ok")])
+        assert other.post("/sysbus/DNS:get") == "ok"
+
+    @pytest.mark.parametrize("status", [200, 401, 403, 429, 500])
+    def test_blocked_logins_say_how_long(self, sm: SessionManager, status: int) -> None:
+        sm.session.send.side_effect = [self._blocked(status)]
+        with pytest.raises(LoginBlockedError) as raised:
+            sm.post("/sysbus/DNS:get")
+        assert raised.value.wait == 15
+        assert raised.value.response.status_code == status
+        assert str(raised.value) == "Too many wrong passwords: the router blocks logins for 15 s. Try again after that."
+
+    @pytest.mark.parametrize(("wait", "seconds"), [(15, 15), (14.2, 15), ("30", 30), (0, 0)])
+    def test_the_wait(self, sm: SessionManager, wait: object, seconds: int) -> None:
+        sm.session.send.side_effect = [self._blocked(401, wait)]
+        with pytest.raises(LoginBlockedError) as raised:
+            sm.post("/sysbus/DNS:get")
+        assert raised.value.wait == seconds
+
+    def test_after_a_block_the_password_is_sent_again(self, sm: SessionManager) -> None:
+        sm.session.send.side_effect = [self._blocked(401), _login_response("ctx-1"), _response(200, b"ok")]
+        with pytest.raises(LoginBlockedError):
+            sm.post("/sysbus/DNS:get")
+        assert sm.post("/sysbus/DNS:get") == "ok"
+
+    def test_other_errors_are_not_remembered(self, sm: SessionManager) -> None:
+        sm.session.send.side_effect = [_response(500), _login_response("ctx-1"), _response(200, b"ok")]
+        with pytest.raises(requests.HTTPError) as raised:
+            sm.post("/sysbus/DNS:get")
+        assert not isinstance(raised.value, LoginRefusedError | LoginBlockedError)
+        assert sm.post("/sysbus/DNS:get") == "ok"
 
 
 class TestRouterErrors:

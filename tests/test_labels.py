@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections.abc
 import inspect
 import re
+import types
 import typing
 from unittest.mock import MagicMock
 
@@ -31,6 +32,8 @@ def _example(annotation: object) -> object:
     """A value for a required argument that the methods accept without contacting the router."""
     if typing.get_origin(annotation) is typing.Literal:
         return typing.get_args(annotation)[0]
+    if isinstance(annotation, types.UnionType):  # e.g. int | str: its first type
+        return _example(typing.get_args(annotation)[0])
     origin = typing.get_origin(annotation) or annotation
     if origin in (list, collections.abc.Sequence):
         return []

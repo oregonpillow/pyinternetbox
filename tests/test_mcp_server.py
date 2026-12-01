@@ -15,7 +15,7 @@ import requests
 from mcp import Client
 from mcp.types import ElicitResult
 
-from internetbox_client import InternetBoxClient
+from internetbox_client import InternetBoxClient, LoginBlockedError, LoginRefusedError
 from internetbox_client.mcp_server import server as mcp_server
 from internetbox_client.mcp_server.server import MAX_CHARS, Options, build_server
 
@@ -690,6 +690,18 @@ def test_fixed_ips(client: InternetBoxClient) -> None:
     delete.assert_called_once_with("AA:BB:CC:00:00:02")
 
 
+def test_set_fixed_ip_changes_a_reservation(client: InternetBoxClient, router: FakeRouter) -> None:
+    """The router refuses a second reservation for a device, so the one it has is changed."""
+    text = call(build_server(client, WRITES), "set_fixed_ip", {"device": "laptop", "ip": "192.168.1.30"})[1]
+    assert router.changes() == [
+        (
+            "/sysbus/DHCPv4/Server/Pool/default:setStaticLease",
+            {"parameters": {"MACAddress": "AA:BB:CC:00:00:01", "IPAddress": "192.168.1.30"}},
+        )
+    ]
+    assert text.startswith("Changed the reserved IP address of laptop (AA:BB:CC:00:00:01) to 192.168.1.30.")
+
+
 def test_set_dns_servers(client: InternetBoxClient, router: FakeRouter) -> None:
     text = call(build_server(client, WRITES), "set_dns_servers", {"ipv4": ["192.168.1.53"], "ipv6": []})[1]
     assert router.changes() == [
@@ -841,7 +853,11 @@ def _http_error(status: int) -> requests.HTTPError:
         (requests.exceptions.ReadTimeout(), "accepted the connection but didn't answer in time"),
         (requests.ConnectionError("refused"), "Could not connect to the router at https://192.168.1.1: refused"),
         (_http_error(500), "The router rejected the request: 500 Client Error"),
-        (_http_error(401), "the router password (IB_PASSWORD) is wrong"),
+        (LoginRefusedError(), "the router password (IB_PASSWORD) or user name (IB_USERNAME) is wrong"),
+        (
+            LoginBlockedError(15),
+            "Too many wrong passwords: the router at https://192.168.1.1 blocks logins for 15 s. Try again after that.",
+        ),
         (ValueError("Invalid MAC"), "Invalid MAC"),
         (KeyError("status"), "KeyError: 'status'"),
     ],

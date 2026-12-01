@@ -4,6 +4,35 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+Turn port forwarding rules on and off, and change a device's fixed IP address, in the library and as `ibox` commands. A wrong router password is sent only once, so a process that runs for long, e.g. the exporter, can't make the router block logins. A few methods now refuse changes that the router accepts but handles badly: see the upgrade notes.
+
+### Upgrade notes
+
+- `wifi.set_guest_enabled(True)` raises `ValueError` while Wi-Fi is off. The router used to turn all of Wi-Fi back on with the guest Wi-Fi, which takes about 20 seconds. Turn Wi-Fi on first with `wifi.set_enabled(True)`.
+- The WireGuard VPN server and a port forwarding rule for its UDP port (51820 on an Internet Box 4) can't be on together, and the router doesn't reliably refuse it: the server or the rule may stop working without an error. `wireguard.set_server_enabled(True)`, and `wireguard.set_enabled(True)` when it would turn the server back on, raise `ValueError` while such a rule is on: turn the rule off first, e.g. with `firewall.enable_port_forwarding(name, False)`. While the server is on, `firewall.set_port_forwarding()` raises `ValueError` for such a rule: forward only TCP or another port, or turn the server off first.
+- A password the router refused isn't sent again: after 5 wrong passwords in a row, the router blocks logins for a while. A client that was refused raises `LoginRefusedError` for every later request without asking the router. It used to try again with each request. Once the password is right, create a new client, or restart the MCP server.
+
+### Added
+
+- **Port forwarding**: turn a rule on or off by its name or ID, keeping its other settings, like its switch in the web interface (`firewall.enable_port_forwarding()`). As in the web interface, this also works for ports that devices opened themselves with UPnP.
+- **Fixed IP addresses**: change the address reserved for a device, on the home network or the guest Wi-Fi (`dhcp.change_static_lease()`). The router refuses a second reservation for a device, so `add_static_lease()` can't. The MCP server's `set_fixed_ip` now also changes the fixed IP address a device already has, where it used to fail.
+- **Wi-Fi**: `wifi.station_stats()` also takes an access point's name, e.g. `"wlguest2"` for the devices on the guest Wi-Fi, whose traffic `events.log()` doesn't have.
+- **Logins**: `LoginRefusedError` when the router refuses the password or user name, and `LoginBlockedError` when it blocks logins after too many wrong passwords, with the seconds to wait in `wait`. Both are subclasses of `requests.HTTPError`, so code that catches that keeps working. The CLI, the exporter and the MCP server say how long to wait.
+- **Documentation**: the [Routers](https://oregonpillow.github.io/pyinternetbox/reference/models/) page compares the hardware of the Internet Box 3, 4, 5 and 5 Pro, shows what an Internet Box 4 reports about itself, and lists the `ibox` commands that show your router's.
+
+### Changed
+
+- `wifi.set_network()` changes all bands at once, like the web interface. Changed one after the other, a computer on the Wi-Fi could lose its connection after the first band, and the others stayed as they were. On Wi-Fi, the router's answer may still not arrive, although the change was made. If the router refuses a band, the bands it accepted keep their new settings.
+- `devices.remove()` also deletes the device's fixed IP address on the guest Wi-Fi, which the web interface leaves.
+
+### Fixed
+
+- **Exporter**: the descriptions of the per-device traffic totals (`internetbox_device_{rx,tx}_bandwidth_last{day,week,month}_bytes`) had their directions the wrong way round: `rx` is what the device downloaded, `tx` what it uploaded. The metrics are unchanged. [Traffic metrics](https://oregonpillow.github.io/pyinternetbox/exporter/#traffic-metrics-which-one-to-use) now says that they change about every 10 minutes, not hourly, and that they include the guest Wi-Fi's devices.
+- `wireguard.add_client()` no longer stores "None" as the router's LAN address in the client's data if the router doesn't give one.
+- **Documentation**: [Without a password](https://oregonpillow.github.io/pyinternetbox/reference/without-password/) no longer lists `sysbus.net_dev_stats()`, which needs the password, and names `sysbus.gpio()` correctly. `events.poll()` answers after about 10 seconds without events, and the router closes its channel if it isn't polled for more than about 8 seconds. `events.log()` says what it holds and for which devices.
+
 ## [0.3.2] - 2026-11-22
 
 A documentation site, with a reference of every library method. The library, the CLI, the exporter and the MCP server work as before, so nothing changes when you upgrade.
@@ -101,7 +130,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.2.0...v0.3.0

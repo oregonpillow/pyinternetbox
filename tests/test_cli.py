@@ -13,7 +13,7 @@ import pytest
 import requests
 from typer.testing import CliRunner
 
-from internetbox_client import InternetBoxClient, cli
+from internetbox_client import InternetBoxClient, LoginBlockedError, LoginRefusedError, cli
 from internetbox_client.utils.labels import action
 
 runner = CliRunner()
@@ -269,6 +269,20 @@ def test_router_errors_are_shown(client: MagicMock) -> None:
     assert "Router says: Invalid port-range (InternalPort, ExternalPort)" in result.output
 
 
+@pytest.mark.parametrize(
+    "error,message",
+    [
+        (LoginRefusedError(), "refused the login. Check the password (IB_PASSWORD or --password)"),
+        (LoginBlockedError(15), "Too many wrong passwords: the router at 192.168.1.1 blocks logins for 15 s. Try again after that."),
+    ],
+)
+def test_login_errors_are_explained(client: MagicMock, error: Exception, message: str) -> None:
+    client.wifi.status.side_effect = error
+    result = runner.invoke(cli.app, ["-H", "192.168.1.1", "wifi", "status"])
+    assert result.exit_code == 1
+    assert message in result.output
+
+
 # Commands that ask for confirmation: CLI arguments, the question, and the call they make.
 _CONFIRMED = [
     (["nmc", "reboot", "--reason", "maintenance"], "Restart the router?", "nmc.reboot", {"reason": "maintenance"}),
@@ -437,11 +451,16 @@ def test_export_logs_in_before_collecting() -> None:
 
 
 def test_export_stops_when_the_router_refuses_the_login() -> None:
-    response = requests.Response()
-    response.status_code = 401
-    result, _, steps = _export(requests.HTTPError("401 Client Error: Unauthorized", response=response))
+    result, _, steps = _export(LoginRefusedError())
     assert result.exit_code == 1
     assert "refused the login. Check the password (IB_PASSWORD or --password)" in result.output
+    assert steps == []
+
+
+def test_export_stops_while_logins_are_blocked() -> None:
+    result, _, steps = _export(LoginBlockedError(15))
+    assert result.exit_code == 1
+    assert "Too many wrong passwords: the router at https://internetbox.swisscom.ch blocks logins for 15 s." in result.output
     assert steps == []
 
 

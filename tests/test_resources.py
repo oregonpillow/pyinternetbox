@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -62,12 +63,14 @@ def _make_resource(cls: type, sm: MagicMock):
 
 
 def _answering(sm: MagicMock, answers: dict[str, object], default: str = '{"status": true}') -> None:
-    """Let the mock router answer by endpoint. A list is answered in turn; an exception is raised."""
+    """Let the mock router answer by endpoint. A list is answered in turn; an exception is raised; a function is called."""
 
     def post(endpoint: str, data: dict | None = None, auth_required: bool = True) -> str:
         answer = answers.get(endpoint, default)
         if isinstance(answer, list):
             answer = answer.pop(0)
+        if callable(answer):
+            answer = answer()
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -84,6 +87,10 @@ def _http_error(status: int) -> requests.HTTPError:
     response = requests.Response()
     response.status_code = status
     return requests.HTTPError(f"{status} Server Error", response=response)
+
+
+# A router with WireGuard off, so a port forwarding rule can't clash with its server.
+WIREGUARD_OFF = {"/sysbus/WireGuard:_get": '{"status": {"WireGuard.": {"Enable": false, "Status": "Disabled"}}}'}
 
 
 def test_sysbus_paths_use_slashes() -> None:
@@ -403,8 +410,9 @@ class TestDevicesRemove:
     def test_remove_deletes_settings_then_device(self, mock_session_manager: MagicMock) -> None:
         mock_session_manager.post.side_effect = [
             self.OFFLINE,
-            '{"status": [{"MACAddress": "AA:BB:CC:DD:EE:FF", "IPAddress": "192.168.1.20"}]}',
+            '{"status": [{"MACAddress": "aa:bb:cc:dd:ee:ff", "IPAddress": "192.168.1.20"}]}',
             '{"status": null}',
+            '{"status": []}',
             '{"status": true, "data": {"scheduleInfo": {"enable": true}}}',
             '{"status": true}',
             '{"status": true}',
@@ -417,6 +425,7 @@ class TestDevicesRemove:
             f"Devices.Device.{self.MAC}:get",
             "DHCPv4/Server/Pool/default:getStaticLeases",
             "DHCPv4/Server/Pool/default:deleteStaticLease",
+            "DHCPv4/Server/Pool/guest:getStaticLeases",
             "Scheduler:getSchedule",
             "Scheduler:enableSchedule",
             "Scheduler:removeSchedules",
@@ -427,11 +436,32 @@ class TestDevicesRemove:
         assert mock_session_manager.post.call_args[0][1]["parameters"] == {"key": self.MAC}
         assert result == '{"status": true}'
 
+    def test_remove_deletes_a_reservation_on_the_guest_wifi(self, mock_session_manager: MagicMock) -> None:
+        """The web UI only looks at the home network's reservations; one on the guest Wi-Fi would bring the device back."""
+        mock_session_manager.post.side_effect = [
+            self.OFFLINE,
+            '{"status": []}',
+            '{"status": [{"MACAddress": "aa:bb:cc:dd:ee:ff", "IPAddress": "10.128.0.20"}]}',
+            '{"status": null}',
+            '{"status": false}',
+            '{"status": true}',
+            '{"status": null, "data": {"ids": []}}',
+            '{"status": true}',
+        ]
+        _make_resource(Devices, mock_session_manager).remove(self.MAC)
+        assert self._calls(mock_session_manager)[1:4] == [
+            "DHCPv4/Server/Pool/default:getStaticLeases",
+            "DHCPv4/Server/Pool/guest:getStaticLeases",
+            "DHCPv4/Server/Pool/guest:deleteStaticLease",
+        ]
+        assert mock_session_manager.post.call_args_list[3][0][1] == {"parameters": {"MACAddress": self.MAC}}
+
     def test_remove_skips_missing_reservation_and_time_limit(self, mock_session_manager: MagicMock) -> None:
         """Deleting a reservation or time limit that doesn't exist fails with HTTP 404, so those calls are skipped."""
         mock_session_manager.post.side_effect = [
             self.OFFLINE,
             '{"status": [{"MACAddress": "11:22:33:44:55:66", "IPAddress": "192.168.1.20"}]}',
+            '{"status": []}',
             '{"status": false}',
             '{"status": true}',
             '{"status": null, "data": {"ids": []}}',
@@ -441,6 +471,7 @@ class TestDevicesRemove:
         assert self._calls(mock_session_manager) == [
             f"Devices.Device.{self.MAC}:get",
             "DHCPv4/Server/Pool/default:getStaticLeases",
+            "DHCPv4/Server/Pool/guest:getStaticLeases",
             "Scheduler:getSchedule",
             "Scheduler:removeSchedules",
             "ToD:listMST",
@@ -455,7 +486,7 @@ class TestDevicesRemove:
 
 
 class TestDevicesParentalControls:
-    """block/unblock combine schedule and time-limit calls, like the web UI's "Internet access blocked" switch."""
+    """block/unblock combine schedule and time-limit calls, like the web UI's "Internet block" switch."""
 
     MAC = "AA:BB:CC:DD:EE:FF"
     NO_SCHEDULE = '{"status": false}'
@@ -577,6 +608,7 @@ class TestDHCP:
         [
             ("static_leases", ()),
             ("add_static_lease", ("aa:bb:cc:dd:ee:ff", "100.67.0.230")),
+            ("change_static_lease", ("aa:bb:cc:dd:ee:ff", "100.67.0.230")),
             ("delete_static_lease", ("aa:bb:cc:dd:ee:ff",)),
         ],
     )
@@ -585,6 +617,30 @@ class TestDHCP:
         with pytest.raises(ValueError, match=r"pool must be one of \['default', 'guest'\], got 'fmr5gmgt'"):
             getattr(_make_resource(DHCP, mock_session_manager), method)(*args, pool="fmr5gmgt")
         mock_session_manager.post.assert_not_called()
+
+    @pytest.mark.parametrize("pool", ["default", "guest"])
+    def test_change_static_lease(self, mock_session_manager: MagicMock, pool: str) -> None:
+        """The router refuses a second addStaticLease for a device, and changes the reservation with setStaticLease."""
+        mock_session_manager.post.side_effect = [
+            '{"status": [{"MACAddress": "aa:bb:cc:dd:ee:ff", "IPAddress": "192.168.1.20"}]}',
+            '{"status": null}',
+        ]
+        _make_resource(DHCP, mock_session_manager).change_static_lease("aa-bb-cc-dd-ee-ff", "192.168.1.30", pool=pool)
+        assert [c[0][:2] for c in mock_session_manager.post.call_args_list] == [
+            (f"/sysbus/DHCPv4/Server/Pool/{pool}:getStaticLeases", {"parameters": {}}),
+            (
+                f"/sysbus/DHCPv4/Server/Pool/{pool}:setStaticLease",
+                {"parameters": {"MACAddress": "AA:BB:CC:DD:EE:FF", "IPAddress": "192.168.1.30"}},
+            ),
+        ]
+
+    def test_change_static_lease_needs_a_reservation(self, mock_session_manager: MagicMock) -> None:
+        mock_session_manager.post.return_value = '{"status": [{"MACAddress": "11:22:33:44:55:66", "IPAddress": "192.168.1.20"}]}'
+        with pytest.raises(
+            ValueError, match=r"AA:BB:CC:DD:EE:FF has no reserved IP address in the 'default' pool\. Reserve one with add_static"
+        ):
+            _make_resource(DHCP, mock_session_manager).change_static_lease("aa:bb:cc:dd:ee:ff", "192.168.1.30")
+        assert mock_session_manager.post.call_count == 1
 
     def test_add_static_lease_normalises_mac(self, mock_session_manager: MagicMock) -> None:
         svc = _make_resource(DHCP, mock_session_manager)
@@ -959,12 +1015,12 @@ class TestFirewall:
         assert mock_session_manager.post.call_args[0][:2] == (endpoint, {"parameters": {"level": level}})
 
     def test_set_port_forwarding_payload_then_commit(self, mock_session_manager: MagicMock) -> None:
-        mock_session_manager.post.side_effect = ['{"status": "webui_minecraft"}', '{"status": true}']
+        _answering(mock_session_manager, {**WIREGUARD_OFF, "/sysbus/Firewall:setPortForwarding": '{"status": "webui_minecraft"}'})
         svc = _make_resource(Firewall, mock_session_manager)
         result = svc.set_port_forwarding("minecraft", "192.168.1.20", 25565)
-        (set_call, commit_call) = mock_session_manager.post.call_args_list
-        assert set_call[0][0] == "/sysbus/Firewall:setPortForwarding"
-        assert set_call[0][1] == {
+        (set_call, commit_call) = _sent(mock_session_manager)
+        assert set_call[0] == "/sysbus/Firewall:setPortForwarding"
+        assert set_call[1] == {
             "parameters": {
                 "id": "minecraft",
                 "description": "minecraft",
@@ -979,7 +1035,7 @@ class TestFirewall:
                 "internalPort": "25565",
             }
         }
-        assert commit_call[0][:2] == ("/sysbus/Firewall:commit", {"parameters": {}})
+        assert commit_call == ("/sysbus/Firewall:commit", {"parameters": {}})
         assert result == '{"status": "webui_minecraft"}'
 
     @pytest.mark.parametrize("protocol,code", [("tcp", "6"), ("udp", "17"), ("both", "6,17")])
@@ -993,9 +1049,10 @@ class TestFirewall:
     def test_set_port_forwarding_accepted_port_combinations(
         self, mock_session_manager: MagicMock, external: str, internal: str | None
     ) -> None:
+        _answering(mock_session_manager, WIREGUARD_OFF)
         svc = _make_resource(Firewall, mock_session_manager)
         svc.set_port_forwarding("web", "192.168.1.20", external, internal)
-        params = mock_session_manager.post.call_args_list[0][0][1]["parameters"]
+        params = _sent(mock_session_manager)[0][1]["parameters"]
         assert (params["externalPort"], params["internalPort"]) == (external, internal or external)
 
     @pytest.mark.parametrize("external,internal", [("8000-8010", "9000-9010"), ("80", "8080-8081")])
@@ -1018,6 +1075,176 @@ class TestFirewall:
         (delete_call, commit_call) = mock_session_manager.post.call_args_list
         assert delete_call[0][:2] == ("/sysbus/Firewall:deletePortForwarding", {"parameters": {"id": "webui_minecraft", "origin": "webui"}})
         assert commit_call[0][0] == "/sysbus/Firewall:commit"
+
+    @staticmethod
+    def _with_wireguard(sm: MagicMock, app_on: bool = True, server_on: bool = True, rules: dict | None = None) -> Firewall:
+        """A router whose WireGuard server listens on UDP port 51820, with these port forwarding rules."""
+        server = {"Alias": "default", "Enable": server_on, "ListenPort": 51820}
+        _answering(
+            sm,
+            {
+                "/sysbus/WireGuard:_get": json.dumps({"status": {"WireGuard.": {"Enable": app_on}}}),
+                "/sysbus/WireGuard/Server:_get": json.dumps({"status": {"WireGuard.Server.1.": server, "WireGuard.Server.": {}}}),
+                "/sysbus/Firewall:getPortForwarding": json.dumps({"status": rules or {}}),
+            },
+        )
+        return _make_resource(Firewall, sm)
+
+    @pytest.mark.parametrize("protocol,port", [("udp", "51820"), ("both", "51820"), ("udp", "51000-52000"), ("both", "51820-51830")])
+    def test_set_port_forwarding_refuses_wireguards_port(self, mock_session_manager: MagicMock, protocol: str, port: str) -> None:
+        svc = self._with_wireguard(mock_session_manager)
+        with pytest.raises(ValueError) as raised:
+            svc.set_port_forwarding("wireguard", "192.168.1.233", port, protocol=protocol)
+        assert str(raised.value) == (
+            "The router's WireGuard VPN server is on and needs UDP port 51820, so port forwarding can't send it to a device. "
+            "Forward only TCP, or another port, or turn the VPN server off first with wireguard.set_server_enabled(False)."
+        )
+        assert _sent(mock_session_manager) == []
+
+    @pytest.mark.parametrize(
+        "kwargs,router",
+        [
+            ({"protocol": "tcp"}, {}),
+            ({"enabled": False}, {}),
+            ({"external_port": "51821"}, {}),
+            ({"external_port": "51000-51819"}, {}),
+            ({}, {"server_on": False}),
+            ({}, {"app_on": False}),  # the server's Enable stays while WireGuard is off
+        ],
+    )
+    def test_set_port_forwarding_without_a_clash(self, mock_session_manager: MagicMock, kwargs: dict, router: dict) -> None:
+        svc = self._with_wireguard(mock_session_manager, **router)
+        svc.set_port_forwarding(**{"name": "wireguard", "destination_ip": "192.168.1.233", "external_port": "51820", **kwargs})
+        assert [endpoint for endpoint, _ in _sent(mock_session_manager)] == [
+            "/sysbus/Firewall:setPortForwarding",
+            "/sysbus/Firewall:commit",
+        ]
+
+    def test_set_port_forwarding_on_a_router_without_wireguard(self, mock_session_manager: MagicMock) -> None:
+        _answering(mock_session_manager, {"/sysbus/WireGuard:_get": _http_error(404)})
+        _make_resource(Firewall, mock_session_manager).set_port_forwarding("wireguard", "192.168.1.233", "51820")
+        assert [endpoint for endpoint, _ in _sent(mock_session_manager)] == [
+            "/sysbus/Firewall:setPortForwarding",
+            "/sysbus/Firewall:commit",
+        ]
+
+    # Port forwarding rules as the router lists them.
+    MINECRAFT = {
+        "Id": "webui_minecraft",
+        "Origin": "webui",
+        "Description": "minecraft",
+        "Status": "Enabled",
+        "SourceInterface": "data",
+        "Protocol": "6",
+        "ExternalPort": "25565",
+        "InternalPort": "25565",
+        "SourcePrefix": "",
+        "DestinationIPAddress": "192.168.1.20",
+        "UPnPV1Compat": False,
+        "Enable": True,
+    }
+    WIREGUARD = {
+        **MINECRAFT,
+        "Id": "webui_wireguard",
+        "Description": "wireguard",
+        "Protocol": "17",
+        "ExternalPort": "51820",
+        "InternalPort": "51820",
+        "Enable": False,
+    }
+    UPNP = {**MINECRAFT, "Id": "upnp_3074", "Origin": "upnp", "Description": "Xbox", "ExternalPort": "3074", "InternalPort": "3074"}
+    TOOLKIT = {**MINECRAFT, "Id": "internal_toolkit", "Origin": "internal", "Description": "toolkit", "Enable": False}
+    RULES = {"webui_minecraft": MINECRAFT, "webui_wireguard": WIREGUARD, "upnp_3074": UPNP, "internal_toolkit": TOOLKIT}
+
+    @pytest.mark.parametrize("name", ["minecraft", "webui_minecraft"])
+    def test_enable_port_forwarding(self, mock_session_manager: MagicMock, name: str) -> None:
+        """Like the web UI's switch: the rule is saved again, by its whole ID, with the new state."""
+        svc = self._with_wireguard(mock_session_manager, rules=self.RULES)
+        svc.enable_port_forwarding(name, False)
+        assert _sent(mock_session_manager, (":_get", ":getPortForwarding")) == [
+            (
+                "/sysbus/Firewall:setPortForwarding",
+                {
+                    "parameters": {
+                        "id": "webui_minecraft",
+                        "description": "minecraft",
+                        "persistent": True,
+                        "origin": "webui",
+                        "sourceInterface": "data",
+                        "sourcePrefix": "",
+                        "enable": False,
+                        "protocol": "6",
+                        "destinationIPAddress": "192.168.1.20",
+                        "internalPort": "25565",
+                        "externalPort": "25565",
+                    }
+                },
+            ),
+            ("/sysbus/Firewall:commit", {"parameters": {}}),
+        ]
+
+    def test_enable_port_forwarding_keeps_a_range_and_a_source(self, mock_session_manager: MagicMock) -> None:
+        """set_port_forwarding() would send an empty source prefix: a rule made elsewhere would then accept everyone."""
+        rule = {**self.MINECRAFT, "ExternalPort": "8000-8010", "InternalPort": "9000", "SourcePrefix": "198.51.100.0/24"}
+        svc = self._with_wireguard(mock_session_manager, rules={"webui_minecraft": rule})
+        svc.enable_port_forwarding("minecraft")
+        parameters = _sent(mock_session_manager, (":_get", ":getPortForwarding"))[0][1]["parameters"]
+        assert (parameters["externalPort"], parameters["internalPort"], parameters["sourcePrefix"], parameters["enable"]) == (
+            "8000-8010",
+            "9000",
+            "198.51.100.0/24",
+            True,
+        )
+
+    def test_enable_port_forwarding_for_a_port_a_device_opened(self, mock_session_manager: MagicMock) -> None:
+        """Like the web UI, which shows these rules with a switch too."""
+        svc = self._with_wireguard(mock_session_manager, rules=self.RULES)
+        svc.enable_port_forwarding("Xbox", False)
+        parameters = _sent(mock_session_manager, (":_get", ":getPortForwarding"))[0][1]["parameters"]
+        assert (parameters["id"], parameters["origin"], parameters["sourcePrefix"], parameters["UPnPV1Compat"]) == (
+            "upnp_3074",
+            "upnp",
+            "",
+            True,
+        )
+
+    @pytest.mark.parametrize(
+        "name,message",
+        [
+            ("internal_toolkit", r"'internal_toolkit' wasn't made in the web UI or with UPnP \(its origin is 'internal'\)"),
+            ("toolkit", r"There's no port forwarding rule named 'toolkit'\. The rules are: 'minecraft', 'wireguard', 'Xbox'\."),
+            ("game", "There's no port forwarding rule named 'game'"),
+        ],
+    )
+    def test_enable_port_forwarding_refuses(self, mock_session_manager: MagicMock, name: str, message: str) -> None:
+        svc = self._with_wireguard(mock_session_manager, rules=self.RULES)
+        with pytest.raises(ValueError, match=message):
+            svc.enable_port_forwarding(name)
+        assert _sent(mock_session_manager, (":_get", ":getPortForwarding")) == []
+
+    def test_enable_port_forwarding_with_a_name_two_rules_have(self, mock_session_manager: MagicMock) -> None:
+        upnp = {**self.UPNP, "Description": "minecraft"}
+        svc = self._with_wireguard(mock_session_manager, rules={"upnp_3074": upnp, "webui_game": {**self.MINECRAFT, "Id": "webui_game"}})
+        with pytest.raises(
+            ValueError, match="Several port forwarding rules are named 'minecraft': give the ID of one of them: 'upnp_3074', 'webui_game'."
+        ):
+            svc.enable_port_forwarding("minecraft")
+        svc.enable_port_forwarding("webui_game")
+
+    @pytest.mark.parametrize("server_on,refused", [(True, True), (False, False)])
+    def test_enable_port_forwarding_and_wireguard(self, mock_session_manager: MagicMock, server_on: bool, refused: bool) -> None:
+        svc = self._with_wireguard(mock_session_manager, server_on=server_on, rules=self.RULES)
+        if refused:
+            with pytest.raises(ValueError, match="WireGuard VPN server is on and needs UDP port 51820"):
+                svc.enable_port_forwarding("wireguard")
+        else:
+            svc.enable_port_forwarding("wireguard")
+        assert len(_sent(mock_session_manager, (":_get", ":getPortForwarding"))) == (0 if refused else 2)
+
+    def test_turning_a_rule_off_needs_no_wireguard_check(self, mock_session_manager: MagicMock) -> None:
+        svc = self._with_wireguard(mock_session_manager, rules={"webui_wireguard": {**self.WIREGUARD, "Enable": True}})
+        svc.enable_port_forwarding("wireguard", False)
+        assert "/sysbus/WireGuard/Server:_get" not in [c[0][0] for c in mock_session_manager.post.call_args_list]
 
     def test_set_dmz(self, mock_session_manager: MagicMock) -> None:
         svc = _make_resource(Firewall, mock_session_manager)
@@ -2304,10 +2531,18 @@ class TestWifi:
         svc.scan(id=1)
         assert mock_session_manager.post.call_args[0][0] == "/sysbus/NeMo/Intf/wifi1_bcm:scan"
 
-    def test_station_stats(self, mock_session_manager: MagicMock) -> None:
+    @pytest.mark.parametrize("id,name", [(0, "wl0"), ("1", "wl1"), ("wlguest2", "wlguest2")])
+    def test_station_stats(self, mock_session_manager: MagicMock, id: int | str, name: str) -> None:
         svc = _make_resource(Wifi, mock_session_manager)
-        svc.station_stats(id=0)
-        assert mock_session_manager.post.call_args[0][0] == "/sysbus/NeMo/Intf/wl0:getStationStats"
+        svc.station_stats(id=id)
+        assert mock_session_manager.post.call_args[0][0] == f"/sysbus/NeMo/Intf/{name}:getStationStats"
+
+    @pytest.mark.parametrize("id", ["", "wl0/../x", "wl0:getMIBs", -1])
+    def test_station_stats_refuses_other_names(self, mock_session_manager: MagicMock, id: int | str) -> None:
+        svc = _make_resource(Wifi, mock_session_manager)
+        with pytest.raises(ValueError, match="An access point is a number or a name"):
+            svc.station_stats(id=id)
+        mock_session_manager.post.assert_not_called()
 
     def test_set_enabled_keeps_configuration_mode(self, mock_session_manager: MagicMock) -> None:
         mock_session_manager.post.side_effect = [
@@ -2327,12 +2562,22 @@ class TestWifi:
         assert mock_session_manager.post.call_args[0][1] == {"parameters": {"Enable": True, "Status": True}}
 
     def test_set_guest_enabled_sets_timer(self, mock_session_manager: MagicMock) -> None:
+        mock_session_manager.post.side_effect = ['{"status": null, "data": {"Enable": true, "Status": true}}', '{"status": null}', "{}"]
         svc = _make_resource(Wifi, mock_session_manager)
         svc.set_guest_enabled(True, hours=4)
         assert [c[0][:2] for c in mock_session_manager.post.call_args_list] == [
+            ("/sysbus/NMC/Wifi:get", {"parameters": {}}),
             ("/sysbus/NMC/Guest:set", {"parameters": {"Enable": True}}),
             ("/sysbus/NMC/WlanTimer:setActivationTimer", {"parameters": {"InterfaceName": "guest", "Timeout": 4}}),
         ]
+
+    def test_set_guest_enabled_needs_wifi(self, mock_session_manager: MagicMock) -> None:
+        """While Wi-Fi is off, the router turns all of it back on with the guest Wi-Fi."""
+        mock_session_manager.post.return_value = '{"status": null, "data": {"Enable": false, "Status": false}}'
+        svc = _make_resource(Wifi, mock_session_manager)
+        with pytest.raises(ValueError, match=r"Wi-Fi is off.*Turn on Wi-Fi first with set_enabled\(True\)"):
+            svc.set_guest_enabled(True)
+        mock_session_manager.post.assert_called_once()  # only the status
 
     def test_set_guest_disabled_skips_timer(self, mock_session_manager: MagicMock) -> None:
         svc = _make_resource(Wifi, mock_session_manager)
@@ -2422,6 +2667,8 @@ class TestWifiNetwork:
 
         def post(endpoint: str, data: dict | None = None, auth_required: bool = True) -> str:
             answer = responses.get(endpoint, '{"status": null}')
+            if callable(answer):
+                answer = answer()
             if isinstance(answer, Exception):
                 raise answer
             return answer
@@ -2431,7 +2678,8 @@ class TestWifiNetwork:
 
     @staticmethod
     def _writes(sm: MagicMock) -> list[tuple]:
-        return [c[0][:2] for c in sm.post.call_args_list if not c[0][0].endswith((":get", ":getMIBs"))]
+        """The changes sent, sorted: set_network() sends them at once, like the web UI."""
+        return sorted(c[0][:2] for c in sm.post.call_args_list if not c[0][0].endswith((":get", ":getMIBs")))
 
     @staticmethod
     def _vap(name: str, ssid: str, password: str, visible: bool = True) -> tuple:
@@ -2479,9 +2727,23 @@ class TestWifiNetwork:
         }
         assert self._writes(mock_session_manager) == [
             self._vap("wl0", "Home", "New-Password-2"),
-            ("/sysbus/SSW/DataElements/Network/SSID/priv6g:set", {"parameters": mirrored}),
             self._vap("wl1", "Home", "New-Password-2"),
+            ("/sysbus/SSW/DataElements/Network/SSID/priv6g:set", {"parameters": mirrored}),
         ]
+
+    def test_saves_the_bands_at_once(self, mock_session_manager: MagicMock) -> None:
+        """Like the web UI: a computer on 5 GHz may lose its connection as soon as wl0 has its new settings."""
+        wl1_sent = threading.Event()
+
+        def wl0() -> str:
+            return '{"status": null}' if wl1_sent.wait(5) else '{"status": false}'
+
+        def wl1() -> str:
+            wl1_sent.set()
+            return '{"status": null}'
+
+        answers = {"/sysbus/NeMo/Intf/wl0:setWLANConfig": wl0, "/sysbus/NeMo/Intf/wl1:setWLANConfig": wl1}
+        self._router(mock_session_manager, answers=answers).set_network(password="New-Password-2")
 
     def test_one_band_keeps_the_other(self, mock_session_manager: MagicMock) -> None:
         svc = self._router(mock_session_manager)
@@ -2564,7 +2826,11 @@ class TestWifiNetwork:
         svc = self._router(mock_session_manager, answers={"/sysbus/NeMo/Intf/wl0:setWLANConfig": answer})
         with pytest.raises(ValueError, match=message):
             svc.set_network(ssid="Home2")
-        assert len(self._writes(mock_session_manager)) == 1  # stopped at the first access point
+        # Sent at once, so the other band has its new settings.
+        assert [endpoint for endpoint, _ in self._writes(mock_session_manager) if endpoint.endswith(":setWLANConfig")] == [
+            "/sysbus/NeMo/Intf/wl0:setWLANConfig",
+            "/sysbus/NeMo/Intf/wl1:setWLANConfig",
+        ]
 
     def test_guest_network(self, mock_session_manager: MagicMock) -> None:
         svc = self._router(mock_session_manager)
@@ -2834,7 +3100,7 @@ class TestWireguardClients:
         "[Interface]\nPrivateKey = cHJpdmF0ZS1rZXk=\nAddress = 10.0.1.3/32\nDNS = 192.168.1.1\n\n"
         "[Peer]\nPublicKey = cHVibGljLWtleQ==\nAllowedIPs = 0.0.0.0/0\nEndpoint = 203.0.113.5:51820\n"
     )
-    READS = (":_get", ":getLANIP", ":getWANStatus")
+    READS = (":_get", ":getLANIP", ":getWANStatus", ":getPortForwarding")
 
     def _wireguard(
         self,
@@ -2843,25 +3109,40 @@ class TestWireguardClients:
         public_ip: str = "203.0.113.5",
         server: str | None = "default",
         created: str | None = "default",
+        lan_ip: str | None = "192.168.1.1",
+        server_on: bool = False,
+        port: int = 51820,
+        rules: dict[str, dict] | None = None,
         **answers: object,
     ) -> Wireguard:
-        """A router whose WireGuard server is named *server*, or that has none and names a new one *created*."""
+        """A router whose WireGuard server is named *server*, or that has none and names a new one *created*.
+
+        The server listens on *port*, and *rules* are the port forwarding rules.
+        """
         clients = {
             "WireGuard.Server.1.Client.1.": {"Alias": "laptop", "Enable": True, "IntranetAccess": True},
             "WireGuard.Server.1.Client.": {},
         }
+        added = []
 
-        def servers(name: str | None) -> str:
-            found = {"WireGuard.Server.1.": {"Alias": name, "Enable": False}} if name else {}
+        def servers() -> str:
+            name = server or (created if added else None)
+            found = {"WireGuard.Server.1.": {"Alias": name, "Enable": server_on, "ListenPort": port}} if name else {}
             return json.dumps({"status": {**found, "WireGuard.Server.": {}}})
+
+        def add_server() -> str:
+            added.append(True)
+            return '{"status": null}'
 
         _answering(
             sm,
             {
                 "/sysbus/WireGuard:_get": json.dumps({"status": {"WireGuard.": {"Enable": enabled, "Status": "Enabled"}}}),
-                "/sysbus/WireGuard/Server:_get": servers(server) if server else [servers(None), servers(created)],
+                "/sysbus/WireGuard/Server:_get": servers,
+                "/sysbus/WireGuard/Server:_add": add_server,
+                "/sysbus/Firewall:getPortForwarding": json.dumps({"status": rules or {}}),
                 f"{self.CLIENT}:_get": json.dumps({"status": clients}),
-                "/sysbus/NMC:getLANIP": json.dumps({"status": None, "data": {"Address": "192.168.1.1"}}),
+                "/sysbus/NMC:getLANIP": json.dumps({"status": None, "data": {"Address": lan_ip} if lan_ip else {}}),
                 "/sysbus/NMC:getWANStatus": json.dumps({"status": True, "data": {"IPAddress": public_ip}}),
                 f"{self.CLIENT}/phone:GeneratePrivateKeyAndGetQRConfig": json.dumps({"status": self.CONFIG}),
                 **{f"{self.CLIENT}/phone:{function}": answer for function, answer in answers.items()},
@@ -2914,9 +3195,91 @@ class TestWireguardClients:
     def test_set_enabled(self, mock_session_manager: MagicMock, enable: bool) -> None:
         """Also while WireGuard is off: that's when it's needed."""
         self._wireguard(mock_session_manager, enabled=False).set_enabled(enable)
-        assert [c[0][:2] for c in mock_session_manager.post.call_args_list] == [
-            ("/sysbus/WireGuard:_set", {"parameters": {"parameters": {"Enable": enable}}})
+        assert _sent(mock_session_manager, self.READS) == [("/sysbus/WireGuard:_set", {"parameters": {"parameters": {"Enable": enable}}})]
+
+    # A port forwarding rule as the router lists it, for UDP port 51820 to a WireGuard server of one's own.
+    RULE = {
+        "Id": "webui_wireguard",
+        "Origin": "webui",
+        "Description": "wireguard",
+        "Protocol": "17",
+        "ExternalPort": "51820",
+        "InternalPort": "51820",
+        "DestinationIPAddress": "192.168.1.233",
+        "Enable": True,
+    }
+
+    @pytest.mark.parametrize(
+        "changes",
+        [{}, {"Protocol": "6,17"}, {"ExternalPort": "51000-52000", "InternalPort": "51000-52000"}, {"ExternalPort": "51820-51830"}],
+    )
+    def test_set_server_enabled_refuses_a_rule_for_its_port(self, mock_session_manager: MagicMock, changes: dict) -> None:
+        """The router doesn't reliably refuse it: the server or the rule may stop working without an error."""
+        svc = self._wireguard(mock_session_manager, rules={"webui_wireguard": {**self.RULE, **changes}})
+        with pytest.raises(ValueError) as raised:
+            svc.set_server_enabled(True)
+        assert str(raised.value) == (
+            "The WireGuard server needs UDP port 51820, but port forwarding sends it to a device: 'wireguard' to 192.168.1.233. "
+            "The router doesn't reliably refuse this: the server or the rule may stop working without an error. Turn the rule "
+            "off first, e.g. with firewall.enable_port_forwarding('wireguard', False)."
+        )
+        assert _sent(mock_session_manager, self.READS) == []
+
+    def test_set_server_enabled_refuses_a_port_a_device_opened(self, mock_session_manager: MagicMock) -> None:
+        upnp = {**self.RULE, "Id": "upnp_1", "Origin": "upnp", "Description": "WireGuard", "DestinationIPAddress": "192.168.1.50"}
+        svc = self._wireguard(mock_session_manager, rules={"upnp_1": upnp, "webui_wireguard": self.RULE})
+        with pytest.raises(
+            ValueError, match="sends it to a device: 'WireGuard' to 192.168.1.50, which the device opened itself with UPnP; "
+        ) as raised:
+            svc.set_server_enabled(True)
+        assert "'wireguard' to 192.168.1.233." in str(raised.value)
+        assert str(raised.value).endswith(
+            "A device that opened the port itself may open it again while UPnP is on (see firewall.set_upnp_enabled())."
+        )
+
+    @pytest.mark.parametrize(
+        "port,changes",
+        [
+            (51820, {"Protocol": "6"}),
+            (51820, {"Enable": False}),
+            (51820, {"ExternalPort": "51821", "InternalPort": "51821"}),
+            (51821, {}),  # the server listens on another port
+        ],
+    )
+    def test_set_server_enabled_with_other_rules(self, mock_session_manager: MagicMock, port: int, changes: dict) -> None:
+        svc = self._wireguard(mock_session_manager, port=port, rules={"webui_wireguard": {**self.RULE, **changes}})
+        svc.set_server_enabled(True)
+        assert _sent(mock_session_manager, self.READS) == [
+            ("/sysbus/WireGuard/Server/default:_set", {"parameters": {"parameters": {"Enable": True}}})
         ]
+
+    def test_set_server_enabled_checks_its_own_port(self, mock_session_manager: MagicMock) -> None:
+        rule = {**self.RULE, "ExternalPort": "51821", "InternalPort": "51821"}
+        svc = self._wireguard(mock_session_manager, port=51821, rules={"webui_wireguard": rule})
+        with pytest.raises(ValueError, match="The WireGuard server needs UDP port 51821"):
+            svc.set_server_enabled(True)
+
+    def test_a_new_server_gets_the_usual_port(self, mock_session_manager: MagicMock) -> None:
+        svc = self._wireguard(mock_session_manager, server=None, rules={"webui_wireguard": self.RULE})
+        with pytest.raises(ValueError, match="needs UDP port 51820"):
+            svc.set_server_enabled(True)
+        assert _sent(mock_session_manager, self.READS) == []  # the server isn't made either
+
+    def test_turning_the_server_off_needs_no_check(self, mock_session_manager: MagicMock) -> None:
+        svc = self._wireguard(mock_session_manager, server_on=True, rules={"webui_wireguard": self.RULE})
+        svc.set_server_enabled(False)
+        assert "/sysbus/Firewall:getPortForwarding" not in [c[0][0] for c in mock_session_manager.post.call_args_list]
+
+    @pytest.mark.parametrize("server_on", [True, False])
+    def test_set_enabled_checks_a_server_that_comes_back_on(self, mock_session_manager: MagicMock, server_on: bool) -> None:
+        svc = self._wireguard(mock_session_manager, enabled=False, server_on=server_on, rules={"webui_wireguard": self.RULE})
+        if server_on:
+            with pytest.raises(ValueError, match="The WireGuard server needs UDP port 51820"):
+                svc.set_enabled(True)
+            assert _sent(mock_session_manager, self.READS) == []
+        else:
+            svc.set_enabled(True)
+            assert _sent(mock_session_manager, self.READS) == [("/sysbus/WireGuard:_set", {"parameters": {"parameters": {"Enable": True}}})]
 
     def test_add_client_creates_the_server(self, mock_session_manager: MagicMock) -> None:
         self._wireguard(mock_session_manager, server=None).add_client("phone")
@@ -2944,6 +3307,13 @@ class TestWireguardClients:
             (f"{self.CLIENT}/phone:_set", {"parameters": {"parameters": {"Enable": True, "IntranetAccess": False}}}),
         ]
         assert "/sysbus/NMC:getWANStatus" not in [c[0][0] for c in mock_session_manager.post.call_args_list]
+
+    def test_add_client_without_a_lan_address(self, mock_session_manager: MagicMock) -> None:
+        self._wireguard(mock_session_manager, lan_ip=None).add_client("phone")
+        assert _sent(mock_session_manager, self.READS)[0] == (
+            f"{self.CLIENT}:_add",
+            {"parameters": {"parameters": {"Alias": "phone", "ExtraData": "203.0.113.5;"}}},
+        )
 
     @pytest.mark.parametrize(
         "kwargs,setup,message",

@@ -59,10 +59,16 @@ class Events(APIClient):
         return self.post("/ws", data)
 
     def log(self, mac: str) -> str:
-        """Get event log information.
+        """A Wi-Fi device's recent traffic and signal.
+
+        A sample every 15 seconds for about the last 25 minutes, at most 100, oldest first. Each has ``Timestamp``,
+        ``RxBytes``, ``TxBytes``, ``RxPackets``, ``TxPackets``, ``SignalStrength``, ``Noise`` and ``SignalNoiseRatio``.
+        The counters are the device's: ``RxBytes`` is what it received, its download. They go on counting when the
+        device reconnects. The list is empty for a Wi-Fi device that isn't connected, and for one on the guest Wi-Fi.
+        For a wired device, the router answers HTTP 404, "Object or parameter not found".
 
         Args:
-            mac (str): filter event log by MAC address. Required.
+            mac (str): the device's MAC address.
 
         Returns:
             str: response content
@@ -131,8 +137,9 @@ class Events(APIClient):
     def poll(self, id: int) -> str:
         """Poll for events on an existing event channel (long polling).
 
-        Blocks until events are available or times out after ~30 seconds.
-        Must be called again within ~10 seconds to keep the channel alive.
+        Blocks until events are available. Without events, it answers with none after about 10 seconds. Poll again at
+        once: the router closes a channel that isn't polled for more than about 8 seconds, and a poll on it then fails
+        with HTTP 500 and error 196639, "Function execution failed". Open a new channel then.
 
         Args:
             id (int): channel ID to poll.
