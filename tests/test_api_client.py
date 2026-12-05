@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,6 +22,7 @@ from internetbox_client.utils.APIClient import (
     LoginBlockedError,
     LoginRefusedError,
     SessionManager,
+    _Context,
     normalize_hostname,
 )
 
@@ -82,6 +87,7 @@ class TestSessionManagerInit:
         resp.status_code = 200
         resp.json.return_value = {"data": {"contextID": context_id}}
         resp.raise_for_status = MagicMock()
+        resp.cookies = requests.cookies.RequestsCookieJar()
         return resp
 
     @patch("internetbox_client.utils.APIClient.requests.Session")
@@ -139,7 +145,7 @@ class TestSessionManagerClose:
 
     def test_close_noop_when_no_context(self) -> None:
         sm, mock_session = self._build_sm()
-        sm.context_id = None
+        sm._context = None
         sm.close()
         mock_session.post.assert_not_called()
 
@@ -190,7 +196,7 @@ class TestSessionManagerRequests:
         result = sm.get("/foo")
         assert result == "ok"
         call_kwargs = mock_session.get.call_args
-        assert call_kwargs.kwargs["headers"] == {}
+        assert call_kwargs.kwargs["headers"] == {"Authorization": "X-Sah ctx-1"}
 
     def test_get_unauthenticated(self) -> None:
         sm, mock_session = self._build_sm()
@@ -230,8 +236,7 @@ class TestSessionManagerFileTransfer:
     @pytest.fixture()
     def sm(self) -> SessionManager:
         sm = SessionManager(hostname="192.0.2.1", ssl_verify=False)
-        sm.context_id = "ctx-1"  # logged in, with the headers a login sets
-        sm.session.headers.update({"Content-Type": "application/x-sah-ws-4-call+json", "Authorization": "X-Sah ctx-1"})
+        sm._context = _Context("ctx-1", {"6d7167c4/sessid": "s1"})  # logged in
         response = requests.Response()
         response.status_code, response._content, response.encoding = 200, b"QUJD\n", "ascii"
         sm.session.send = MagicMock(return_value=response)
@@ -241,6 +246,7 @@ class TestSessionManagerFileTransfer:
         assert sm.download("/backup") == "QUJD\n"
         request = sm.session.send.call_args.args[0]
         assert (request.method, request.url) == ("GET", "https://192.0.2.1/backup?context=ctx-1")
+        assert (request.headers["Authorization"], request.headers["Cookie"]) == ("X-Sah ctx-1", "6d7167c4/sessid=s1")
         assert sm.session.send.call_args.kwargs["timeout"] == TRANSFER_TIMEOUT
 
     def test_upload_is_a_form_with_the_context_first(self, sm: SessionManager) -> None:
@@ -248,6 +254,7 @@ class TestSessionManagerFileTransfer:
         request = sm.session.send.call_args.args[0]
         assert (request.method, request.url) == ("POST", "https://192.0.2.1/restore")
         assert request.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+        assert (request.headers["Authorization"], request.headers["Cookie"]) == ("X-Sah ctx-1", "6d7167c4/sessid=s1")
         context = request.body.index(b'Content-Disposition: form-data; name="context"\r\n\r\nctx-1\r\n')
         file = request.body.index(
             b'Content-Disposition: form-data; name="restore"; filename="internetbox.cfg"\r\n'
@@ -257,8 +264,8 @@ class TestSessionManagerFileTransfer:
         assert sm.session.send.call_args.kwargs["timeout"] == TRANSFER_TIMEOUT
 
     def test_logs_in_first(self, sm: SessionManager) -> None:
-        sm.context_id = None
-        with patch.object(sm, "_ensure_authenticated") as login:
+        sm._context = None
+        with patch.object(sm, "_ensure_authenticated", return_value=_Context("ctx-1", {})) as login:
             sm.download("/backup")
             sm.upload("/restore", "restore", "internetbox.cfg", b"QUJD\n")
         assert login.call_count == 2
@@ -290,8 +297,7 @@ class TestSessionManagerLoginAgain:
     @pytest.fixture()
     def sm(self) -> SessionManager:
         sm = SessionManager(hostname="192.0.2.1", ssl_verify=False)
-        sm.context_id = "ctx-1"  # logged in, with the headers a login sets
-        sm.session.headers.update({"Content-Type": "application/x-sah-ws-4-call+json", "Authorization": "X-Sah ctx-1"})
+        sm._context = _Context("ctx-1", {})  # logged in
         sm.session.send = MagicMock()
         return sm
 
@@ -347,8 +353,7 @@ class TestSessionManagerLoginAgain:
     def test_uses_the_session_another_thread_logged_in_with(self, sm: SessionManager) -> None:
         def send(request: requests.PreparedRequest, **kwargs) -> requests.Response:
             if sm.session.send.call_count == 1:  # another thread logs in while this request is refused
-                sm.context_id = "ctx-2"
-                sm.session.headers["Authorization"] = "X-Sah ctx-2"
+                sm._context = _Context("ctx-2", {})
                 return _REFUSED
             return _response(200)
 
@@ -370,10 +375,11 @@ class TestSessionManagerLoginAgain:
         sm = SessionManager(hostname="192.0.2.1", ssl_verify=False)
         logging_in, finish_login = threading.Event(), threading.Event()
 
-        def slow_login() -> None:
+        def slow_login() -> _Context:
             logging_in.set()
             finish_login.wait(5)
-            sm.context_id = "ctx-1"
+            sm._context = _Context("ctx-1", {})
+            return sm._context
 
         with patch.object(sm, "_login", side_effect=slow_login) as login:
             first = threading.Thread(target=sm._ensure_authenticated)
@@ -386,6 +392,93 @@ class TestSessionManagerLoginAgain:
             first.join(5)
             second.join(5)
         assert login.call_count == 1
+
+
+class _FakeRouter(requests.adapters.BaseAdapter):
+    """Answers like an Internet Box 4: a login sets a session cookie, and a request is only accepted with the context ID
+    and cookie of the current session. Refusals delete the cookie, as the router's do."""
+
+    COOKIE = "6d7167c4/sessid"
+    DELETE = f"{COOKIE}=; expires=Thu, 01-Jan-1970 00:00:01 GMT; path=/; SameSite=Strict"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.logins = 0
+        self.session: tuple[str, str] | None = None  # (context ID, cookie)
+        self.on_refusal: Callable[[], None] | None = None  # runs once, before a refused request is answered
+
+    def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+        if request.url.endswith("/ws"):
+            if json.loads(request.body)["method"] == "createContext":
+                self.logins += 1
+                self.session = (f"ctx-{self.logins}", f"s{self.logins}")
+                body = {"data": {"contextID": self.session[0]}}
+                return self._answer(request, 200, body, f"{self.COOKIE}={self.session[1]}; path=/; SameSite=Strict")
+            self.session = None
+            return self._answer(request, 200, {"status": 0}, self.DELETE)
+        if self.session and request.headers.get("Authorization") == f"X-Sah {self.session[0]}":
+            if request.headers.get("Cookie") == f"{self.COOKIE}={self.session[1]}":
+                return self._answer(request, 200, {"status": "ok"})
+        if self.on_refusal:
+            refusal, self.on_refusal = self.on_refusal, None
+            refusal()
+        return self._answer(request, 401, {"status": None, "errors": [{"error": 13, "description": "Permission denied"}]}, self.DELETE)
+
+    def close(self) -> None:
+        pass
+
+    @staticmethod
+    def _answer(request: requests.PreparedRequest, status: int, body: object, cookie: str | None = None) -> requests.Response:
+        response = _response(status, json.dumps(body).encode())
+        response.request, response.url = request, request.url
+        headers = http.client.HTTPMessage()
+        if cookie:
+            headers["Set-Cookie"] = cookie
+        response.raw = SimpleNamespace(_original_response=SimpleNamespace(msg=headers))  # where requests reads cookies
+        requests.cookies.extract_cookies_to_jar(response.cookies, request, response.raw)  # as HTTPAdapter does
+        return response
+
+
+class TestSessionCookie:
+    """Each request sends the context ID and cookie of its own session, never only one of them."""
+
+    @pytest.fixture()
+    def router(self) -> _FakeRouter:
+        return _FakeRouter()
+
+    @pytest.fixture()
+    def sm(self, router: _FakeRouter) -> SessionManager:
+        sm = SessionManager(hostname="192.0.2.1", ssl_verify=False)
+        sm.session.mount("https://", router)
+        return sm
+
+    def test_requests_send_the_session_cookie(self, sm: SessionManager, router: _FakeRouter) -> None:
+        assert sm.post("/sysbus/NMC/Guest:get") == '{"status": "ok"}'
+        assert sm.get("/sysbus/NMC/Guest") == '{"status": "ok"}'
+        assert router.logins == 1
+        assert len(sm.session.cookies) == 0  # kept with the context ID instead
+
+    def test_a_late_refusal_keeps_the_new_session(self, sm: SessionManager, router: _FakeRouter) -> None:
+        """Two requests at once after the session ended: the second one's refusal arrives after the first one has logged
+        in again. It deletes the cookie, which must not end the new session (seen with the MCP server)."""
+        sm.post("/sysbus/NMC/Guest:get")
+        ended = sm._context
+        router.session = None  # the session times out
+        router.on_refusal = lambda: sm._login_again(ended)  # the other request, in another thread
+        assert sm.post("/sysbus/NMC/WlanTimer:getActivationTimer") == '{"status": "ok"}'
+        assert sm.post("/sysbus/NMC/Guest:get") == '{"status": "ok"}'
+        assert router.logins == 2
+
+    def test_logs_in_again_after_a_timeout(self, sm: SessionManager, router: _FakeRouter) -> None:
+        sm.post("/sysbus/NMC/Guest:get")
+        router.session = None
+        assert sm.post("/sysbus/NMC/Guest:get") == '{"status": "ok"}'
+        assert (router.logins, sm.context_id) == (2, "ctx-2")
+
+    def test_logout_sends_the_session(self, sm: SessionManager, router: _FakeRouter) -> None:
+        sm.post("/sysbus/NMC/Guest:get")
+        sm.close()
+        assert (router.session, sm.context_id) == (None, None)
 
 
 class TestLoginRefused:
@@ -416,7 +509,7 @@ class TestLoginRefused:
         assert "the password or the user name is wrong" in str(second.value)
 
     def test_a_password_refused_when_logging_in_again_is_not_sent_again(self, sm: SessionManager) -> None:
-        sm.context_id = "ctx-1"
+        sm._context = _Context("ctx-1", {})
         sm.session.send.side_effect = [_REFUSED, _LOGOUT, self.WRONG_PASSWORD]
         with pytest.raises(LoginRefusedError):
             sm.post("/sysbus/DNS:get")
@@ -448,6 +541,16 @@ class TestLoginRefused:
             sm.post("/sysbus/DNS:get")
         assert raised.value.wait == seconds
 
+    @pytest.mark.parametrize("wait", ["²", "１５", float("nan"), float("inf"), float("-inf")])
+    def test_a_wait_that_isnt_a_number_is_a_refusal(self, sm: SessionManager, wait: object) -> None:
+        """str.isdigit() accepts "²" and full-width digits, and json() accepts NaN and Infinity. Never seen from a router."""
+        sm.session.send.side_effect = [self._blocked(401, wait)]
+        with pytest.raises(LoginRefusedError):
+            sm.post("/sysbus/DNS:get")
+        with pytest.raises(LoginRefusedError):
+            sm.post("/sysbus/DNS:get")
+        assert sm.session.send.call_count == 1
+
     def test_after_a_block_the_password_is_sent_again(self, sm: SessionManager) -> None:
         sm.session.send.side_effect = [self._blocked(401), _login_response("ctx-1"), _response(200, b"ok")]
         with pytest.raises(LoginBlockedError):
@@ -468,7 +571,7 @@ class TestRouterErrors:
     @pytest.fixture()
     def sm(self) -> SessionManager:
         sm = SessionManager(hostname="192.0.2.1", ssl_verify=False)
-        sm.context_id = "ctx-1"
+        sm._context = _Context("ctx-1", {})
         sm.session.send = MagicMock()
         return sm
 

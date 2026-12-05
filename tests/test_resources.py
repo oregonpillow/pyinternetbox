@@ -48,7 +48,7 @@ from internetbox_client.resources.user_management import UserManagement
 from internetbox_client.resources.voice import Voice
 from internetbox_client.resources.vpn import VPN
 from internetbox_client.resources.webui import WebUI
-from internetbox_client.resources.wifi import Wifi
+from internetbox_client.resources.wifi import Wifi, _guest_seconds_left
 from internetbox_client.resources.wireguard import Wireguard
 from internetbox_client.resources.wwan import WWAN
 from internetbox_client.utils.helpers import decode_nested_json
@@ -579,6 +579,7 @@ class TestDHCP:
         "method,endpoint",
         [
             ("static_leases", "/sysbus/DHCPv4/Server/Pool/default:getStaticLeases"),
+            ("leases", "/sysbus/DHCPv4/Server/Pool/default:getLeases"),
             ("server_pool", "/sysbus/DHCPv4/Server:getDHCPServerPool"),
             ("ipv6_prefix_information", "/sysbus/DHCPv6/Server:getPrefixInformation"),
             ("ipv6_server_status", "/sysbus/DHCPv6/Server:getDHCPv6ServerStatus"),
@@ -594,6 +595,7 @@ class TestDHCP:
         svc.static_leases("guest")
         svc.add_static_lease("aa-bb-cc-dd-ee-ff", "10.128.0.20", pool="guest")
         svc.delete_static_lease("aa:bb:cc:dd:ee:ff", pool="guest")
+        svc.leases("guest")
         assert [c[0][:2] for c in mock_session_manager.post.call_args_list] == [
             ("/sysbus/DHCPv4/Server/Pool/guest:getStaticLeases", {"parameters": {}}),
             (
@@ -601,12 +603,14 @@ class TestDHCP:
                 {"parameters": {"MACAddress": "AA:BB:CC:DD:EE:FF", "IPAddress": "10.128.0.20"}},
             ),
             ("/sysbus/DHCPv4/Server/Pool/guest:deleteStaticLease", {"parameters": {"MACAddress": "AA:BB:CC:DD:EE:FF"}}),
+            ("/sysbus/DHCPv4/Server/Pool/guest:getLeases", {"parameters": {}}),
         ]
 
     @pytest.mark.parametrize(
         "method,args",
         [
             ("static_leases", ()),
+            ("leases", ()),
             ("add_static_lease", ("aa:bb:cc:dd:ee:ff", "100.67.0.230")),
             ("change_static_lease", ("aa:bb:cc:dd:ee:ff", "100.67.0.230")),
             ("delete_static_lease", ("aa:bb:cc:dd:ee:ff",)),
@@ -710,6 +714,7 @@ class TestDNS:
             ("set_device_servers", ["dns.google"], "'dns.google' isn't an IPv4 address"),
             ("set_device_servers", ["2606:4700:4700::1111"], "isn't an IPv4 address"),
             ("set_device_servers_ipv6", ["1.1.1.1"], "'1.1.1.1' isn't an IPv6 address"),
+            ("set_device_servers_ipv6", ["fe80::1%eth0"], "'fe80::1%eth0' isn't an IPv6 address"),  # the zone is this computer's
         ],
     )
     def test_set_device_servers_checks_addresses(self, mock_session_manager: MagicMock, method: str, servers: list, message: str) -> None:
@@ -1315,7 +1320,7 @@ class TestFirewall:
             ("/sysbus/Firewall:commit", {"parameters": {}}),
         ]
 
-    @pytest.mark.parametrize("protocol", ["", "icmp", "256", "-1", "47,", "4.7"])
+    @pytest.mark.parametrize("protocol", ["", "icmp", "256", "-1", "47,", "4.7", "²", "４７"])
     def test_set_protocol_forwarding_checks_the_protocol(self, mock_session_manager: MagicMock, protocol: str) -> None:
         svc = _make_resource(Firewall, mock_session_manager)
         with pytest.raises(ValueError, match="protocol must be numbers from 0 to 255"):
@@ -1565,6 +1570,7 @@ class TestFirewallCustomRules:
             ({"port": "8010-8000"}, "from a lower to a higher port"),
             ({"port": "80-80"}, "from a lower to a higher port"),
             ({"port": "http"}, "port must be a port such as 443"),
+            ({"port": "５１８２０"}, "port must be a port such as 443"),  # only 0 to 9
             ({"port": "80", "device": "phone"}, "Not a MAC address"),
         ],
     )
@@ -2273,10 +2279,10 @@ class TestScheduler:
         assert [(p["begin"], p["end"]) for p in schedule] == expected
         assert all(p["state"] == "Disable" for p in schedule)
 
-    @pytest.mark.parametrize("bad", ["Mon", "Funday 10:00", "Mon 24:30", "Mon 10:60", -1, 604801])
+    @pytest.mark.parametrize("bad", ["Mon", "Funday 10:00", "Mon 24:30", "Mon 10:60", -1, 604801, "²", "３６００", "Mon １０:００"])
     def test_invalid_times_raise(self, mock_session_manager: MagicMock, bad: object) -> None:
         svc = _make_resource(Scheduler, mock_session_manager)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Expected seconds since Monday 00:00|Schedule times must be between"):
             svc.set_device_schedule(self.MAC, [{"begin": bad, "end": 604800}])
         mock_session_manager.post.assert_not_called()
 
@@ -2607,6 +2613,36 @@ class TestWifi:
         svc.stop_wps_pairing()
         assert mock_session_manager.post.call_args[0][:2] == ("/sysbus/NMC/Wifi:stopPairing", {"parameters": {}})
 
+    @pytest.mark.parametrize("answer,seconds", [('{"status": 10740}', 10740), ('{"status": 0}', 0), ('{"status": -5}', 0), ("{}", 0)])
+    def test_guest_seconds_left(self, mock_session_manager: MagicMock, answer: str, seconds: int) -> None:
+        mock_session_manager.post.return_value = answer
+        assert _guest_seconds_left(_make_resource(Wifi, mock_session_manager)) == seconds
+        assert mock_session_manager.post.call_args[0][:2] == (
+            "/sysbus/NMC/WlanTimer:getActivationTimer",
+            {"parameters": {"InterfaceName": "guest"}},
+        )
+
+    @staticmethod
+    def _timer_error(body: bytes) -> requests.HTTPError:
+        response = requests.Response()
+        response.status_code = 500
+        response._content = body
+        return requests.HTTPError("500 Server Error", response=response)
+
+    def test_guest_timer_that_ran_out(self, mock_session_manager: MagicMock) -> None:
+        """Like the web UI, which then shows no timer. Seen on an Internet Box 4, a day after a timer had run out."""
+        mock_session_manager.post.side_effect = self._timer_error(
+            b'{"status": null, "errors": [{"error": 1245187, "description": "Time left is not valid (<0)", "info": ""},'
+            b' {"error": 196639, "description": "Function execution failed", "info": "getActivationTimer"}]}'
+        )
+        assert _guest_seconds_left(_make_resource(Wifi, mock_session_manager)) == 0
+
+    @pytest.mark.parametrize("body", [b'{"status": null, "errors": [{"error": 196639}]}', b"<html>", b'{"errors": null}'])
+    def test_guest_timer_other_errors_raise(self, mock_session_manager: MagicMock, body: bytes) -> None:
+        mock_session_manager.post.side_effect = self._timer_error(body)
+        with pytest.raises(requests.HTTPError):
+            _guest_seconds_left(_make_resource(Wifi, mock_session_manager))
+
 
 def _wlan_mibs(access_points: dict[str, tuple[str, str, str, str]], mode: str = "WPA2-WPA3-Personal") -> str:
     """A getMIBs answer for access points given as name: (radio, band, SSID, password). Like the router's, the access
@@ -2776,6 +2812,12 @@ class TestWifiNetwork:
         svc = self._router(mock_session_manager, lan=_wlan_mibs({"wl1": _WL1}))
         with pytest.raises(ValueError, match="no 5GHz Wi-Fi network"):
             svc.set_network(visible=False, band="5GHz")
+        assert self._writes(mock_session_manager) == []
+
+    def test_router_without_wifi_networks(self, mock_session_manager: MagicMock) -> None:
+        svc = self._router(mock_session_manager, lan=_wlan_mibs({}))
+        with pytest.raises(ValueError, match=r"^This router has no Wi-Fi network to change\.$"):
+            svc.set_network(password="New-Password-2")
         assert self._writes(mock_session_manager) == []
 
     @pytest.mark.parametrize(

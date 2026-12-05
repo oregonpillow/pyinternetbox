@@ -36,7 +36,8 @@ def _join_servers(servers: list[str], version: int) -> str:
             address = ipaddress.ip_address(server.strip())
         except ValueError:
             address = None
-        if address is None or address.version != version:
+        # A zone, e.g. "%eth0", names an interface of this computer, which the router and the devices don't have.
+        if address is None or address.version != version or getattr(address, "scope_id", None):
             raise ValueError(f"{server!r} isn't an IPv{version} address")
         addresses.append(str(address))
     return ",".join(addresses)

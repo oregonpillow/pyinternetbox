@@ -22,6 +22,8 @@ _STANDARDS = {
     "6GHz": {7: "ax,be", 6: "ax"},
 }
 _STANDARD_FIELDS = {"2.4GHz": "Enabled24GHz", "5GHz": "Enabled5GHz", "6GHz": "Enabled6GHz"}
+# getActivationTimer's error once the guest Wi-Fi's timer has run out: "Time left is not valid (<0)".
+_TIMER_RAN_OUT = 1245187
 
 
 def _check_ssid(ssid: str, network: str) -> None:
@@ -166,8 +168,8 @@ class Wifi(APIClient):
             str: response content
 
         Raises:
-            ValueError: if a value would be refused by the web UI, or the router doesn't accept the change. Bands
-                the router accepted keep their new settings.
+            ValueError: if the router has no such Wi-Fi network, a value would be refused by the web UI, or the router
+                doesn't accept the change. Bands the router accepted keep their new settings.
 
         """
         if ssid is None and password is None and visible is None:
@@ -182,6 +184,8 @@ class Wifi(APIClient):
             changed = {name: access_point for name, access_point in main.items() if access_point["Band"] == band}
             if not changed:
                 raise ValueError(f"This router has no {band} Wi-Fi network.")
+        if not changed:
+            raise ValueError("This router has no Wi-Fi network to change.")
         _check_changes(changed, guest, ssid, password, "Wi-Fi", "guest Wi-Fi")
         new_settings = {}
         for name, access_point in changed.items():
@@ -482,7 +486,12 @@ class Wifi(APIClient):
         return self.post("/sysbus/SSW/DataElements/Network/SSID:get", data)
 
     def guest(self) -> str:
-        """Get Wi-Fi guest network settings"""
+        """Get the guest Wi-Fi's settings, e.g. whether it's on ("Enable"), its addresses and its bandwidth limit.
+
+        ActivationTimeout is when the guest Wi-Fi turns itself off (see set_guest_enabled()), as a Unix time, or 0 if
+        it stays on. It stays after the guest Wi-Fi is turned off, also once that time has passed (seen on an Internet
+        Box 4), so it means nothing while Enable is false. activation_timer() has the seconds left.
+        """
         data = {"parameters": {}}
         return self.post("/sysbus/NMC/Guest:get", data)
 
@@ -493,6 +502,10 @@ class Wifi(APIClient):
         Turning it on needs Wi-Fi to be on: the web UI only offers the guest Wi-Fi then. While Wi-Fi is off, the router
         accepts the guest Wi-Fi's switch, but turns all of Wi-Fi back on with it, which takes about 20 seconds (seen on
         an Internet Box 4). So this refuses: turn Wi-Fi on first with set_enabled(True).
+
+        Turning it on also sets its timer, with 0 hours to none, so a timer that was running starts again
+        (activation_timer() has the seconds left). Turning it off leaves the timer as it is: setting the timer turns the
+        guest Wi-Fi on, also with 0 hours (seen on an Internet Box 4).
 
         Args:
             enable (bool): True to turn the guest network on, False to turn it off.
@@ -544,14 +557,19 @@ class Wifi(APIClient):
 
     @write
     def scan(self, id: int) -> str:
-        """Scan for nearby networks for a radio
+        """Scan for nearby networks with a radio. It changes no setting.
+
+        The answer lists the networks the radio hears, each with its SSID (empty for a hidden network), BSSID, Channel,
+        CentreChannel, Bandwidth in MHz, RSSI in dBm, security and Wi-Fi standards. VendorIEs is the raw data each
+        access point adds about itself: WPS data in it can name a neighbour's device, its maker, model and serial number.
+        The MCP server leaves it out.
 
         Args:
             id (int): radio number, as in the radio's name "wifi{id}_bcm". Which band a radio serves differs between
                 routers: OperatingFrequencyBand in radio(id) shows it.
 
         Returns:
-            str: response content
+            str: response content, e.g. {"status": [{"SSID": "Neighbour", "BSSID": "...", "Channel": 1, ...}]}
 
         """
         data = {"parameters": {}}
@@ -606,7 +624,9 @@ class Wifi(APIClient):
     def station_stats(self, id: int | str) -> str:
         """The devices an access point has seen, and their traffic and signal since they last joined.
 
-        The list includes devices that have left ("Active": false).
+        The list includes devices that have left ("Active": false). A guest Wi-Fi's access point answers like the
+        others, with "DeviceType": "Guest" for its devices, also while the guest Wi-Fi is off: then only devices that
+        have left, if any (seen on an Internet Box 4).
 
         Args:
             id (int | str): access point number, as in its name "wl{id}", or its whole name, e.g. "wlguest2" for a
@@ -742,6 +762,35 @@ class Wifi(APIClient):
         return self.post("/sysbus/SSW/Steering/ExceptionList:createException", {"parameters": parameters})
 
     def activation_timer(self) -> str:
-        """Get Wi-Fi activation timer"""
+        """Get the seconds left until the guest Wi-Fi turns itself off, or 0 if it stays on.
+
+        set_guest_enabled(True, hours) sets the timer. It keeps counting down after the guest Wi-Fi is turned off, so it
+        means nothing while the guest Wi-Fi is off (Enable in guest()). Once it has run out, the router refuses to
+        answer, with HTTP 500 and "Time left is not valid (<0)" (seen on an Internet Box 4, a day after a timer had run
+        out), until the timer is set again, e.g. by turning the guest Wi-Fi on. Meanwhile the web UI shows no timer.
+
+        Returns:
+            str: response content, e.g. {"status": 3594}
+
+        """
         data = {"parameters": {"InterfaceName": "guest"}}
         return self.post("/sysbus/NMC/WlanTimer:getActivationTimer", data)
+
+
+def _guest_seconds_left(wifi: Wifi) -> int:
+    """The seconds until the guest Wi-Fi turns itself off, from wifi.activation_timer(), or 0 without a timer.
+
+    Like the web UI, a timer that has run out, which the router refuses to read, is no timer. The timer also counts down
+    while the guest Wi-Fi is off, so check Enable in wifi.guest() too.
+    """
+    try:
+        seconds = json.loads(wifi.activation_timer()).get("status")
+    except requests.HTTPError as error:
+        try:
+            ran_out = any(problem.get("error") == _TIMER_RAN_OUT for problem in error.response.json()["errors"])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            ran_out = False
+        if ran_out:
+            return 0
+        raise
+    return seconds if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds > 0 else 0

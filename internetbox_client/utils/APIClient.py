@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import contextlib
+import http.cookiejar
 import ipaddress
 import logging
 import math
 import os
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Mapping
 from urllib.parse import urljoin, urlsplit
@@ -97,6 +99,37 @@ def _router_errors(response: requests.Response) -> str:
         return ""
 
 
+def _checked(response: requests.Response) -> requests.Response:
+    """The response, unless it's an HTTP error. The error's message ends with the reasons the router gave, if any."""
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        if reasons := _router_errors(response):
+            raise requests.HTTPError(f"{exc}\nRouter says: {reasons}", response=response) from None
+        raise
+    return response
+
+
+class _NoCookies(http.cookiejar.DefaultCookiePolicy):
+    """Keeps the router's cookies out of the shared requests session: each request sends its session's cookie itself."""
+
+    def set_ok(self, cookie: http.cookiejar.Cookie, request: Any) -> bool:
+        return False
+
+
+@dataclass(frozen=True)
+class _Context:
+    """A session on the router: its context ID and its cookie. The router refuses a request that doesn't have both, so
+    they're replaced together."""
+
+    id: str
+    cookies: dict[str, str]
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"X-Sah {self.id}"}
+
+
 class LoginRefusedError(requests.HTTPError):
     """The router refused the login: the password or the user name is wrong.
 
@@ -133,9 +166,10 @@ def _login_wait(response: requests.Response) -> int | None:
         wait = response.json()["errors"][0]["waittime"]
     except (LookupError, TypeError, ValueError):
         return None
-    if isinstance(wait, str) and wait.strip().isdigit():
+    # Only 0 to 9: str.isdigit() also accepts e.g. "²", which int() refuses. json() accepts NaN and Infinity.
+    if isinstance(wait, str) and wait.strip().isascii() and wait.strip().isdigit():
         wait = int(wait)
-    if isinstance(wait, bool) or not isinstance(wait, int | float):
+    if isinstance(wait, bool) or not isinstance(wait, int | float) or (isinstance(wait, float) and not math.isfinite(wait)):
         return None
     return max(0, math.ceil(wait))
 
@@ -179,22 +213,31 @@ class SessionManager:
         self.session.verify = ssl_verify
         if not ssl_verify:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        self.context_id: str | None = None
+        self.session.headers["Content-Type"] = "application/x-sah-ws-4-call+json"
+        # Each request sends the context ID and cookie of the session it was sent with, never those the requests session
+        # holds: the router's answer to a session that has ended deletes the cookie, and with threads it can arrive after
+        # another thread has logged in again, which would then delete the new session's cookie.
+        self.session.cookies.set_policy(_NoCookies())
+        self._context: _Context | None = None
         self.auth_url = urljoin(self.base_url, "ws")
         # Held while logging in, so threads sharing the session log in once instead of replacing each other's session.
         self._login_lock = threading.Lock()
         self._refused: requests.Response | None = None  # the answer to a refused password, which isn't sent again
 
-    def _ensure_authenticated(self) -> None:
-        """Authenticate lazily on the first request that requires auth."""
-        if self.context_id is not None:
-            return
-        with self._login_lock:
-            if self.context_id is None:
-                self._login()
+    @property
+    def context_id(self) -> str | None:
+        """The session's context ID, or None before the first login and after logging out."""
+        return self._context.id if self._context else None
 
-    def _login(self) -> None:
-        """Log in, and keep the session's context ID.
+    def _ensure_authenticated(self) -> _Context:
+        """The session to send a request with. The first request that needs it logs in."""
+        if (context := self._context) is not None:
+            return context
+        with self._login_lock:
+            return self._context or self._login()
+
+    def _login(self) -> _Context:
+        """Log in, and keep the session's context ID and cookie.
 
         Raises:
             LoginBlockedError: if the router blocks logins for a while, after too many wrong passwords.
@@ -204,15 +247,15 @@ class SessionManager:
         if self._refused is not None:
             raise LoginRefusedError(response=self._refused)
 
-        self.session.headers.update({"Content-Type": "application/x-sah-ws-4-call+json", "Authorization": "X-Sah-Login"})
-
         login_data = {
             "service": "sah.Device.Information",
             "method": "createContext",
             "parameters": {"applicationName": self.application_name, "username": self._username, "password": self._password},
         }
 
-        login_response = self.session.post(url=self.auth_url, json=login_data, timeout=self.timeout)
+        login_response = self.session.post(
+            url=self.auth_url, json=login_data, headers={"Authorization": "X-Sah-Login"}, timeout=self.timeout
+        )
         if (wait := _login_wait(login_response)) is not None:
             raise LoginBlockedError(wait, response=login_response)
         if login_response.status_code == 401:
@@ -220,24 +263,23 @@ class SessionManager:
             raise LoginRefusedError(response=login_response)
         login_response.raise_for_status()
 
-        context_id = login_response.json()["data"]["contextID"]
-        # Header first: another thread that sees the new context ID must also send it.
-        self.session.headers.update({"Authorization": f"X-Sah {context_id}"})
-        self.context_id = context_id
+        cookies = {cookie.name: cookie.value for cookie in login_response.cookies if cookie.value is not None}
+        self._context = _Context(login_response.json()["data"]["contextID"], cookies)
+        return self._context
 
-    def _login_again(self, refused: str | None) -> None:
+    def _login_again(self, refused: _Context) -> _Context:
         """Replace the session the router refused with a new one, unless another thread has done so already."""
         with self._login_lock:
-            if self.context_id != refused:
-                return
-            # The session may still be valid if only the endpoint refused it: end it rather than leave it open.
-            with contextlib.suppress(requests.RequestException):
-                self._logout()
-            self._login()
+            current = self._context
+            if current is not None and current is not refused:
+                return current
+            if current is not None:
+                # The session may still be valid if only the endpoint refused it: end it rather than leave it open.
+                with contextlib.suppress(requests.RequestException):
+                    self._logout(current)
+            return self._login()
 
-    def _logout(self) -> None:
-        self.session.headers.update({"Authorization": f"X-Sah-Logout {self.context_id}"})
-
+    def _logout(self, context: _Context) -> None:
         logout_data = {
             "service": "sah.Device.Information",
             "method": "releaseContext",
@@ -245,9 +287,15 @@ class SessionManager:
         }
 
         try:
-            self.session.post(url=self.auth_url, json=logout_data, timeout=self.timeout)
+            self.session.post(
+                url=self.auth_url,
+                json=logout_data,
+                headers={"Authorization": f"X-Sah-Logout {context.id}"},
+                cookies=context.cookies,
+                timeout=self.timeout,
+            )
         finally:
-            self.context_id = None
+            self._context = None
 
     def close(self) -> None:
         """Log out and close the underlying HTTP session.
@@ -255,11 +303,11 @@ class SessionManager:
         Sends a ``releaseContext`` RPC to invalidate the session token
         on the gateway, then closes the underlying ``requests.Session``.
         """
-        if self.context_id is None:
+        if (context := self._context) is None:
             return
 
         try:
-            self._logout()
+            self._logout(context)
         finally:
             self.session.close()
 
@@ -270,8 +318,8 @@ class SessionManager:
         self.close()
         return False
 
-    def _send(self, send: Callable[[], requests.Response], auth_required: bool = True) -> requests.Response:
-        """Send a request, logging in first if it needs the session.
+    def _send(self, send: Callable[[_Context], requests.Response]) -> requests.Response:
+        """Send a request with the session, logging in first if there's none yet.
 
         The router answers HTTP 401 once the session has ended: after SessionTimeout without requests (600 s on an
         Internet Box 4, see HTTPService:get), a restart or a logout. The request is then sent once more with a new
@@ -284,50 +332,51 @@ class SessionManager:
             requests.HTTPError: if the router refuses the request. The message ends with the reasons the router gave,
                 if any, e.g. "Router says: Invalid port-range (InternalPort, ExternalPort)".
         """
-        if not auth_required:
-            response = send()
-        else:
-            self._ensure_authenticated()
-            context = self.context_id
-            response = send()
-            if response.status_code == 401:
-                logger.info("The router refused the session; logging in again.")
-                self._login_again(context)
-                response = send()
-        try:
-            response.raise_for_status()
-        except requests.HTTPError as exc:
-            if reasons := _router_errors(response):
-                raise requests.HTTPError(f"{exc}\nRouter says: {reasons}", response=response) from None
-            raise
-        return response
+        context = self._ensure_authenticated()
+        response = send(context)
+        if response.status_code == 401:
+            logger.info("The router refused the session; logging in again.")
+            response = send(self._login_again(context))
+        return _checked(response)
 
     def get(self, endpoint: str | None = None, auth_required: bool = True) -> str:
         """Send an HTTP GET request to the gateway."""
-        headers = _NO_AUTH_HEADERS if not auth_required else {}
         url = urljoin(self.base_url, endpoint) if endpoint else self.base_url
-        return self._send(lambda: self.session.get(url=url, headers=headers, timeout=self.timeout), auth_required).text
+        if not auth_required:
+            return _checked(self.session.get(url=url, headers=_NO_AUTH_HEADERS, timeout=self.timeout)).text
+        return self._send(
+            lambda context: self.session.get(url=url, headers=context.headers, cookies=context.cookies, timeout=self.timeout)
+        ).text
 
     def post(self, endpoint: str | None = None, data: Mapping[str, Any] | None = None, auth_required: bool = True) -> str:
         """Send an HTTP POST request to the gateway."""
-        headers = _NO_AUTH_HEADERS if not auth_required else {}
         url = urljoin(self.base_url, endpoint) if endpoint else self.base_url
-        return self._send(lambda: self.session.post(url=url, json=data, headers=headers, timeout=self.timeout), auth_required).text
+        if not auth_required:
+            return _checked(self.session.post(url=url, json=data, headers=_NO_AUTH_HEADERS, timeout=self.timeout)).text
+        return self._send(
+            lambda context: self.session.post(url=url, json=data, headers=context.headers, cookies=context.cookies, timeout=self.timeout)
+        ).text
 
     def download(self, endpoint: str) -> str:
         """Download a file the way the web UI does: a GET request with the session's context ID as a query parameter."""
         url = urljoin(self.base_url, endpoint)
-        return self._send(lambda: self.session.get(url=url, params={"context": self.context_id}, timeout=TRANSFER_TIMEOUT)).text
+        return self._send(
+            lambda context: self.session.get(
+                url=url, params={"context": context.id}, headers=context.headers, cookies=context.cookies, timeout=TRANSFER_TIMEOUT
+            )
+        ).text
 
     def upload(self, endpoint: str, field: str, filename: str, content: bytes) -> str:
         """Upload a file the way the web UI's forms do: multipart/form-data, with the session's context ID first."""
         url = urljoin(self.base_url, endpoint)
         return self._send(
-            lambda: self.session.post(
+            lambda context: self.session.post(
                 url=url,
-                data={"context": self.context_id},
+                data={"context": context.id},
                 files={field: (filename, content, "application/octet-stream")},
-                headers={"Content-Type": None},  # drops the session's JSON content type, so requests sets the multipart one
+                # Without the session's JSON content type, so requests sets the multipart one.
+                headers={**context.headers, "Content-Type": None},
+                cookies=context.cookies,
                 timeout=TRANSFER_TIMEOUT,
             )
         ).text

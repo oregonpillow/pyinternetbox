@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock
 
+import pytest
+import requests
 from prometheus_client import CollectorRegistry, generate_latest
 
 from internetbox_client.exporter import InternetBoxCollector
@@ -156,3 +158,48 @@ def test_boots_are_a_counter() -> None:
     text = _metrics_text(col)
     assert "# TYPE internetbox_boots_total counter" in text
     assert "internetbox_boots_total 33.0" in text
+
+
+def _timer_ran_out() -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = 500
+    # NMC/WlanTimer:getActivationTimer on an Internet Box 4, a day after the guest Wi-Fi's timer had run out.
+    response._content = b'{"status": null, "errors": [{"error": 1245187, "description": "Time left is not valid (<0)", "info": ""}]}'
+    return requests.HTTPError("500 Server Error", response=response)
+
+
+class TestGuestWifiMetrics:
+    @staticmethod
+    def _collect(enabled: bool, timer: object) -> str:
+        client = MagicMock()
+        client.devices.get.return_value = json.dumps({"status": []})
+        # ActivationTimeout is a Unix time, and stays after the guest Wi-Fi is turned off.
+        client.wifi.guest.return_value = json.dumps({"status": None, "data": {"Enable": enabled, "ActivationTimeout": 1796179303}})
+        if isinstance(timer, Exception):
+            client.wifi.activation_timer.side_effect = timer
+        else:
+            client.wifi.activation_timer.return_value = json.dumps({"status": timer})
+        col = InternetBoxCollector(client=client)
+        register_metrics(col, client)
+        col._callbacks = [cb for cb in col._callbacks if cb.__name__ == "collect_wifi_guest"]
+        col._run_callbacks()
+        return _metrics_text(col)
+
+    @pytest.mark.parametrize(
+        "enabled,timer,seconds",
+        [
+            (True, 10740, 10740),
+            (True, 0, 0),  # stays on
+            (True, _timer_ran_out(), 0),
+            (False, 10740, 0),  # the timer also counts down while the guest Wi-Fi is off
+        ],
+    )
+    def test_seconds_left(self, enabled: bool, timer: object, seconds: int) -> None:
+        text = self._collect(enabled, timer)
+        assert f"internetbox_wifi_guest_enabled {float(enabled)}" in text
+        assert f"internetbox_wifi_guest_turns_off_in_seconds {float(seconds)}" in text
+
+    def test_other_errors_skip_the_metrics(self) -> None:
+        response = requests.Response()
+        response.status_code = 500
+        assert "internetbox_wifi_guest_turns_off_in_seconds" not in self._collect(True, requests.HTTPError(response=response))

@@ -45,7 +45,9 @@ class DHCP(APIClient):
         router refuses an address outside its network (10.128.0.0/16) and the router's own. A reservation for a device
         the router doesn't know yet adds the device to the device list (devices.get()). The router refuses another
         address for a device that has a reservation ("Lease is already static") and keeps the one it has: use
-        change_static_lease() to change it.
+        change_static_lease() to change it. It also refuses an address another device's lease holds ("IP address
+        already reserved for other lease"), even one that neither static_leases() nor devices.get() shows: leases()
+        shows it.
 
         Args:
             mac (str): device MAC address, e.g. "AA:BB:CC:DD:EE:FF".
@@ -65,7 +67,8 @@ class DHCP(APIClient):
         """Change the IP address reserved for a device (static DHCP lease).
 
         The router changes the reservation in place. The web UI deletes it and adds a new one instead. The device gets
-        the address the next time it renews its lease, e.g. when it reconnects.
+        the address the next time it renews its lease, e.g. when it reconnects. An address another device's lease holds
+        may be refused, as with add_static_lease() (seen once, as "Invalid parameter value").
 
         Args:
             mac (str): device MAC address, e.g. "AA:BB:CC:DD:EE:FF".
@@ -89,6 +92,10 @@ class DHCP(APIClient):
     def delete_static_lease(self, mac: str, pool: Literal["default", "guest"] = "default") -> str:
         """Remove a device's IP address reservation (static DHCP lease).
 
+        The device's lease can stay on the address (see leases()). Until it runs out or the router restarts, the router
+        refuses the address to other devices: the leases don't outlast a restart (PersistentLeases is false on an
+        Internet Box 4).
+
         Args:
             mac (str): device MAC address.
             pool (str): "default" for the home network, "guest" for the guest Wi-Fi. Default is "default".
@@ -99,6 +106,25 @@ class DHCP(APIClient):
         """
         data = {"parameters": {"MACAddress": normalize_mac(mac)}}
         return self.post(f"/sysbus/DHCPv4/Server/Pool/{_pool(pool)}:deleteStaticLease", data)
+
+    def leases(self, pool: Literal["default", "guest"] = "default") -> str:
+        """Get the addresses the router's DHCP server has given out (DHCP leases), with or without a reservation.
+
+        Each lease has its IPAddress, MACAddress, whether the device has a fixed IP address (Reserved) and is connected
+        (Active), LeaseTime and LeaseTimeRemaining in seconds, which is negative once the lease has run out. A lease
+        holds its address for its device, also one that neither static_leases() nor devices.get() shows, e.g. after a
+        reservation was deleted. server_pool()'s LeaseNumberOfEntries counts the leases.
+
+        Args:
+            pool (str): "default" for the home network, "guest" for the guest Wi-Fi. Default is "default".
+
+        Returns:
+            str: response content, by client ID, e.g. {"status": {"default": {"01:aa:bb:cc:dd:ee:ff": {"IPAddress":
+                "192.168.1.20", ...}}}}. The key inside status is "default" for both pools (seen on an Internet Box 4).
+
+        """
+        data = {"parameters": {}}
+        return self.post(f"/sysbus/DHCPv4/Server/Pool/{_pool(pool)}:getLeases", data)
 
     def server_pool(self) -> str:
         """Get DHCPv4 server pool"""

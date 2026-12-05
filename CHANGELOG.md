@@ -4,6 +4,32 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
+Requests sent at the same time, e.g. two MCP tool calls, no longer fail after the router has ended the session. See which addresses the router's DHCP server has given out, and in the exporter, whether the guest Wi-Fi is on and when it turns itself off. The MCP server shows the guest Wi-Fi's time left correctly, and leaves the neighbours' device details out of Wi-Fi scans.
+
+### Upgrade notes
+
+- The `requests.Session` in `SessionManager.session` (also the `session` of the library's groups, e.g. `client.wifi.session`) no longer holds the login: it keeps neither the session cookie nor the `Authorization` header. Requests sent with it directly aren't logged in: send them with `SessionManager.get()` or `post()`, which log in and send both. `SessionManager.context_id` can no longer be set.
+
+### Added
+
+- **DHCP leases**: the addresses the router's DHCP server has given out, on the home network or the guest Wi-Fi, with the time each lease has left (`dhcp.leases()`, `ibox dhcp leases`). A lease can hold an address that neither the fixed IP addresses nor the device list show, e.g. after a fixed IP address was deleted, and the router then refuses that address to other devices.
+- **Exporter**: whether the guest Wi-Fi is on (`internetbox_wifi_guest_enabled`) and the seconds until it turns itself off (`internetbox_wifi_guest_turns_off_in_seconds`). See [Guest Wi-Fi metrics](https://oregonpillow.github.io/pyinternetbox/exporter/#guest-wi-fi-metrics).
+
+### Changed
+
+- The MCP server leaves `VendorIEs` out of Wi-Fi scans: the raw data the neighbours' access points add about themselves, which can name their devices, makers, models and serial numbers. The library and `ibox wifi scan` keep it.
+
+### Fixed
+
+- **Sessions**: requests sent at the same time after the router had ended the session, e.g. two MCP tool calls, could fail with HTTP 401 "Permission denied": the router's answer to the ended session could delete the new session's cookie.
+- **MCP server**: `wifi_overview` showed when the guest Wi-Fi turns itself off as `turns_off_after_hours`, which was really a Unix time, e.g. 1796179303, and went on showing it after the guest Wi-Fi was turned off. It now shows the time left as `turns_off_in`, e.g. "2 h 59 min", and only while the guest Wi-Fi is on.
+- `wifi.set_network()` on a router without a main Wi-Fi network raises `ValueError` saying so, instead of an unclear error.
+- Ports, IP protocol numbers, schedule times and the wait in the router's answer to wrong passwords only take the digits 0 to 9. Other digits, e.g. full-width ones, were read as numbers or failed with an unclear error, and an unreadable wait, e.g. `NaN`, sent the password again with the next request.
+- `dns.set_device_servers_ipv6()` refuses an address with a zone, e.g. `fe80::1%eth0`: the zone names an interface of this computer, which the router and the devices don't have.
+- **Documentation**: the guest Wi-Fi's timer (`wifi.activation_timer()`, `wifi.guest()`, `wifi.set_guest_enabled()`): the seconds left, which keep counting down after the guest Wi-Fi is turned off, and that the router refuses to read the timer once it has run out. Also what `wifi.scan()` returns, what a guest access point's `wifi.station_stats()` lists, that the lights are off below a brightness of 30 (`led.set()`), what a WireGuard client's `PublicKey` is (`wireguard.clients()`), what `firewall.set_port_forwarding()` and `enable_port_forwarding()` return, and that a deleted fixed IP address can stay leased to its device (`dhcp.delete_static_lease()`).
+
 ## [0.4.0] - 2026-12-01
 
 Turn port forwarding rules on and off, and change a device's fixed IP address, in the library and as `ibox` commands. A wrong router password is sent only once, so a process that runs for long, e.g. the exporter, can't make the router block logins. A few methods now refuse changes that the router accepts but handles badly: see the upgrade notes.
@@ -130,7 +156,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.0...v0.3.1

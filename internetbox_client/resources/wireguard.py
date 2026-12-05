@@ -27,7 +27,13 @@ class Wireguard(APIClient):
         return self.post("/sysbus/WireGuard/Server:_get", data)
 
     def clients(self) -> str:
-        """Get configured Wireguard clients"""
+        """Get configured Wireguard clients.
+
+        Each client's PublicKey is the public key of the PrivateKey in the configuration add_client() returned, in base
+        64: the router keeps only that, not the private key. So a configuration kept elsewhere belongs to the client of
+        that name only while the two keys match: a client deleted and added again, e.g. in the web UI, has another key.
+        Its PreSharedKey is a secret.
+        """
         data = {"parameters": {}}
         return self.post("/sysbus/WireGuard/Server/default/Client:_get", data)
 

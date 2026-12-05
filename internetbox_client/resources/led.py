@@ -28,7 +28,8 @@ class LED(APIClient):
 
         Args:
             type (str): LED type. "Status" for main status LED, "Wireless" for Wi-Fi LED (usually on top of device).
-            brightness (int): LED brightness level (0-100). Default is 100.
+            brightness (int): LED brightness level (0-100). Default is 100. 30 is the dimmest; below it, the light is
+                off (seen on an Internet Box 4).
 
         Returns:
             str: response content

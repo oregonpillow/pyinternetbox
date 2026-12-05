@@ -30,6 +30,7 @@ from internetbox_client import InternetBoxClient, LoginBlockedError, LoginRefuse
 from internetbox_client.mcp_server.catalog import Function, functions, groups
 from internetbox_client.mcp_server.metrics import MetricsSender
 from internetbox_client.resources.scheduler import WEEK
+from internetbox_client.resources.wifi import _guest_seconds_left
 from internetbox_client.utils.confirmations import question
 from internetbox_client.utils.helpers import hide_secrets, normalize_mac
 from internetbox_client.utils.labels import Action
@@ -138,6 +139,15 @@ def _duration(seconds: int) -> str:
     days, rest = divmod(int(seconds), 86400)
     hours, rest = divmod(rest, 3600)
     return f"{days} d {hours} h {rest // 60} min" if days else f"{hours} h {rest // 60} min"
+
+
+def _without_vendor_data(scan: Any) -> Any:
+    """A Wi-Fi scan without VendorIEs: the raw data the neighbours' access points add about themselves, which can name
+    their devices, makers, models and serial numbers. It's no secret of the user's, so hide_secrets() keeps it."""
+    networks = scan.get("status") if isinstance(scan, dict) else None
+    if not isinstance(networks, list):
+        return scan
+    return {**scan, "status": [{k: v for k, v in n.items() if k != "VendorIEs"} if isinstance(n, dict) else n for n in networks]}
 
 
 def _note_speed(event: dict, result: dict[str, float], finished: set[str]) -> None:
@@ -420,12 +430,18 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
 
     def wifi_overview(ctx: Context) -> str:
         """The Wi-Fi networks: name, password, encryption, channel and connected devices of each band, whether Wi-Fi and
-        WPS are on, the guest network (on or off, its automatic turn-off) and the Wi-Fi schedule."""
+        WPS are on, the guest network (on or off, and the time left until it turns itself off) and the Wi-Fi schedule."""
+
+        def turns_off_in() -> str | None:
+            seconds = _guest_seconds_left(client.wifi)
+            return _duration(seconds) if seconds else None
+
         guest = part(lambda: _body(client.wifi.guest()))
         if isinstance(guest, dict) and "Enable" in guest:
             guest = {
                 "enabled": guest.get("Enable"),
-                "turns_off_after_hours": guest.get("ActivationTimeout") or None,
+                # The timer counts down also while the guest Wi-Fi is off.
+                "turns_off_in": part(turns_off_in) if guest.get("Enable") else None,
                 "bandwidth_limit": guest.get("BandwidthLimitation"),
             }
         schedule = part(lambda: _body(client.scheduler.wifi_schedule()))
@@ -671,7 +687,8 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
             return (
                 f"Done. The result of {found.name} is a secret, so it's hidden: the server must be started with --show-secrets to show it."
             )
-        return shown(_decode(raw))
+        result = _decode(raw)
+        return shown(_without_vendor_data(result) if found.name == "wifi.scan" else result)
 
     def call_router_function(
         ctx: Context,

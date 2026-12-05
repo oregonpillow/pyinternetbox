@@ -21,8 +21,8 @@ def _schedule_info(schedule: dict) -> dict:
 
 def _week_seconds(value: int | str) -> int:
     """Seconds since Monday 00:00, from seconds or a "Tue 07:30" string ("Sun 24:00" is the end of the week)."""
-    if isinstance(value, str) and not value.strip().isdigit():
-        match = re.fullmatch(r"([a-z]{3})[a-z]*\s+(\d{1,2}):(\d{2})", value.strip().lower())
+    if isinstance(value, str) and not (value.strip().isascii() and value.strip().isdigit()):
+        match = re.fullmatch(r"([a-z]{3})[a-z]*\s+([0-9]{1,2}):([0-9]{2})", value.strip().lower())
         day, hours, minutes = match.groups() if match else ("", "0", "0")
         if day not in _DAYS or int(minutes) > 59 or int(hours) * 60 + int(minutes) > 1440:
             raise ValueError(f'Expected seconds since Monday 00:00 or a time like "Tue 07:30", got {value!r}')

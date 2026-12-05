@@ -328,8 +328,53 @@ def test_wifi_overview_hides_passwords(client: InternetBoxClient) -> None:
         shown = json.loads(call(build_server(client, Options(show_secrets=True)), "wifi_overview")[1])
     assert overview["wifi"]["networks"][0] == {"ssid": "Home", "password": "<hidden>"}
     assert shown["wifi"]["networks"][0]["password"] == "Secret-1"
-    assert overview["guest"] == {"enabled": False, "turns_off_after_hours": None, "bandwidth_limit": 200}
+    assert overview["guest"] == {"enabled": False, "turns_off_in": None, "bandwidth_limit": 200}
     assert overview["schedule"] == "none"
+
+
+def _timer_ran_out() -> requests.HTTPError:
+    """The Internet Box 4's answer to getActivationTimer once the guest Wi-Fi's timer has run out."""
+    response = requests.Response()
+    response.status_code = 500
+    response._content = json.dumps(
+        {
+            "status": None,
+            "errors": [
+                {"error": 1245187, "description": "Time left is not valid (<0)", "info": ""},
+                {"error": 196639, "description": "Function execution failed", "info": "getActivationTimer"},
+            ],
+        }
+    ).encode()
+    return requests.HTTPError("500 Server Error", response=response)
+
+
+@pytest.mark.parametrize(
+    "enabled,timer,turns_off_in",
+    [
+        (True, {"status": 10740}, "2 h 59 min"),
+        (True, {"status": 0}, None),  # stays on
+        (True, _timer_ran_out(), None),  # the web UI shows no timer then
+        (False, {"status": 10740}, None),  # the timer also counts down while the guest Wi-Fi is off
+    ],
+)
+def test_wifi_overview_guest_timer(
+    client: InternetBoxClient, router: FakeRouter, enabled: bool, timer: Any, turns_off_in: str | None
+) -> None:
+    # ActivationTimeout is a Unix time, and stays after the guest Wi-Fi is turned off.
+    router.answers["/sysbus/NMC/Guest:get"] = {"status": None, "data": {"Enable": enabled, "ActivationTimeout": 1796179303}}
+    router.answers["/sysbus/NMC/WlanTimer:getActivationTimer"] = timer
+    with patch.object(client.wifi, "summary", return_value="{}"):
+        overview = json.loads(call(build_server(client), "wifi_overview")[1])
+    assert overview["guest"]["turns_off_in"] == turns_off_in
+
+
+def test_wifi_overview_guest_timer_error(client: InternetBoxClient, router: FakeRouter) -> None:
+    router.answers["/sysbus/NMC/Guest:get"] = {"status": None, "data": {"Enable": True}}
+    router.answers["/sysbus/NMC/WlanTimer:getActivationTimer"] = _http_error(500)
+    with patch.object(client.wifi, "summary", return_value="{}"):
+        overview = json.loads(call(build_server(client), "wifi_overview")[1])
+    assert overview["guest"]["enabled"] is True
+    assert "error" in overview["guest"]["turns_off_in"]
 
 
 def test_wifi_overview_schedule(client: InternetBoxClient, router: FakeRouter) -> None:
@@ -530,6 +575,18 @@ def test_call_router_function(client: InternetBoxClient, router: FakeRouter) -> 
         failed, text = call(build_server(client), "call_router_function", {"function": "wifi.radio", "arguments": {"id": "0"}})
     assert not failed
     radio.assert_called_once_with(id=0)  # converted to the annotated type
+
+
+def test_wifi_scan_leaves_out_vendor_data(client: InternetBoxClient, router: FakeRouter) -> None:
+    """VendorIEs can name a neighbour's device, its maker, model and serial number, and the model doesn't need it."""
+    vendor = [{"OUI": "0050F2", "Type": 4, "Data": "104a0001101044000102..."}]
+    router.answers["/sysbus/NeMo/Intf/wifi0_bcm:scan"] = {
+        "status": [{"SSID": "Neighbour", "Channel": 1, "RSSI": -82, "VendorIEs": vendor}, {"SSID": "", "Channel": 6, "VendorIEs": []}]
+    }
+    failed, text = call(build_server(client, WRITES), "change_router_setting", {"function": "wifi.scan", "arguments": {"id": 0}})
+    assert not failed
+    assert json.loads(text) == {"status": [{"SSID": "Neighbour", "Channel": 1, "RSSI": -82}, {"SSID": "", "Channel": 6}]}
+    assert json.loads(client.wifi.scan(0))["status"][0]["VendorIEs"] == vendor  # the library keeps it
 
 
 @pytest.mark.parametrize(

@@ -33,6 +33,7 @@ set.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import ipaddress
 import json
@@ -42,9 +43,11 @@ from urllib.parse import urlsplit
 
 import pytest
 import requests
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from internetbox_client.resources import *  # noqa: F403
-from internetbox_client.resources.wifi import _STANDARDS, _STANDARD_FIELDS
+from internetbox_client.resources.wifi import _STANDARDS, _STANDARD_FIELDS, _guest_seconds_left
 from internetbox_client.utils.APIClient import SessionManager
 
 # ── Configuration ─────────────────────────────────────────────────────────────
@@ -94,11 +97,18 @@ def _free_addresses(sm) -> list[str]:
     for device in _lan_devices(sm):
         used |= {device.get("IPAddress")} | {address.get("Address") for address in device.get("IPv4Address") or []}
     used |= {lease["IPAddress"] for lease in json.loads(_make(DHCP, sm).static_leases())["status"]}
+    used |= _leased(_make(DHCP, sm))
     firewall = _make(Firewall, sm)
     for rules in (json.loads(firewall.port_forwarding())["status"], json.loads(firewall.dmz())["status"]):
         used |= {rule["DestinationIPAddress"] for rule in rules.values()}
     network = ipaddress.ip_network(f"{lan['Address']}/{lan['Netmask']}", strict=False)
     return [str(host) for host in reversed(list(network.hosts())) if int(host) not in pool and str(host) not in used]
+
+
+def _leased(dhcp, pool: str = "default") -> set[str]:
+    """The addresses DHCP leases hold. The router refuses them to other devices, also those of a deleted reservation,
+    which neither the device list nor the reservations show."""
+    return {lease.get("IPAddress") for leases in (json.loads(dhcp.leases(pool))["status"] or {}).values() for lease in leases.values()}
 
 
 def _unused_ipv6(sm) -> str | None:
@@ -235,6 +245,13 @@ def _wireguard_clients(wireguard) -> dict[str, tuple]:
     """WireGuard clients by name, reduced to their settings."""
     fields = ("Enable", "IntranetAccess", "PublicKey", "PrivateIPAddress", "ExtraData")
     return {name: tuple(client.get(field) for field in fields) for name, client in wireguard._clients().items()}
+
+
+def _public_key(config: str) -> str:
+    """The public key of a WireGuard configuration's PrivateKey, in base 64 like the router's PublicKey."""
+    private = next(line.partition("=")[2].strip() for line in config.splitlines() if line.startswith("PrivateKey"))
+    key = X25519PrivateKey.from_private_bytes(base64.b64decode(private)).public_key()
+    return base64.b64encode(key.public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
 
 
 def _runner_is_wired(sm) -> bool:
@@ -472,6 +489,11 @@ class TestE2EDHCP:
     def test_guest_static_leases(self, svc):
         assert isinstance(json.loads(svc.static_leases("guest"))["status"], list)
 
+    @pytest.mark.parametrize("pool", ["default", "guest"])
+    def test_leases(self, svc, pool):
+        leases = [lease for by_client in json.loads(svc.leases(pool))["status"].values() for lease in by_client.values()]
+        assert all(ipaddress.ip_address(lease["IPAddress"]).version == 4 and lease["MACAddress"] for lease in leases)
+
     @pytest.mark.destructive
     def test_guest_static_lease_add_delete(self, svc, sm, fake_mac):
         """Reserve the guest Wi-Fi address after its pool for FAKE_MAC and delete it. Skipped if it's taken."""
@@ -483,8 +505,8 @@ class TestE2EDHCP:
             return {lease["MACAddress"].upper(): lease["IPAddress"] for lease in json.loads(svc.static_leases("guest"))["status"]}
 
         ip = str(ipaddress.ip_address(pool["MaxAddress"]) + 1)
-        if ip in leases().values():
-            pytest.skip(f"{ip} is reserved on the guest network")
+        if ip in leases().values() or ip in _leased(svc, "guest"):
+            pytest.skip(f"{ip} is reserved or leased on the guest network")
         try:
             _no_errors(svc.add_static_lease(fake_mac, ip, pool="guest"))
             assert leases()[fake_mac] == ip
@@ -1039,7 +1061,7 @@ class TestE2ELED:
         """Read current brightness and write the same value back — effective no-op."""
         raw = svc.status(led_type)
         try:
-            brightness = int(json.loads(raw).get("status", {}).get("data", {}).get("Brightness", 100))
+            brightness = int(json.loads(raw).get("status", {}).get("Brightness", 100))
         except (json.JSONDecodeError, TypeError, ValueError):
             brightness = 100
         _ok(svc.set(led_type, brightness))
@@ -1601,14 +1623,7 @@ class TestE2EWifi:
         """Read the current TX power and write the same value back — effective no-op."""
         raw = svc.radio(radio_id)
         try:
-            current = int(
-                json.loads(raw)
-                .get("status", {})
-                .get("data", {})
-                .get("wlanradio", {})
-                .get(f"wifi{radio_id}_bcm", {})
-                .get("TransmitPower", 100)
-            )
+            current = int(json.loads(raw).get("status", {}).get("TransmitPower", 100))
             if current not in (0, 25, 50, 75, 100):
                 current = 100
         except Exception:
@@ -1654,7 +1669,8 @@ class TestE2EWifi:
         _ok(svc.steering_exception_list())
 
     def test_activation_timer(self, svc):
-        _ok(svc.activation_timer())
+        """Once the timer has run out, the router refuses to read it (HTTP 500), which _guest_seconds_left() reads as 0."""
+        assert _guest_seconds_left(svc) >= 0
 
     @pytest.mark.destructive
     def test_set_guest_enabled_noop(self, svc):
@@ -1667,20 +1683,22 @@ class TestE2EWifi:
     @pytest.mark.destructive
     @pytest.mark.disruptive
     def test_guest_on_off(self, svc):
-        """Turn the guest network on with a 1-hour timer, then off again. Skipped if it's on."""
+        """Turn the guest network on with a 1-hour timer, then off again. Skipped if it's on, or if its timer is still
+        counting down: the router counts it down also while the guest Wi-Fi is off, so it couldn't be set back."""
         if _payload(svc.guest())["Enable"]:
             pytest.skip("Guest Wi-Fi is on; not touching it")
-        timer = json.loads(svc.activation_timer())["status"]
+        if _guest_seconds_left(svc):
+            pytest.skip("The guest Wi-Fi's timer is counting down; it couldn't be set back")
         try:
             _no_errors(svc.set_guest_enabled(True, hours=1))
             assert _payload(svc.guest())["Enable"] is True
-            assert json.loads(svc.activation_timer())["status"] != timer
+            assert 0 < _guest_seconds_left(svc) <= 3600
         finally:
+            # Setting the timer turns the guest Wi-Fi on, also with 0 hours, so it goes first.
+            svc.post("/sysbus/NMC/WlanTimer:setActivationTimer", {"parameters": {"InterfaceName": "guest", "Timeout": 0}})
             svc.set_guest_enabled(False)
-            if json.loads(svc.activation_timer())["status"] != timer:
-                svc.post("/sysbus/NMC/WlanTimer:setActivationTimer", {"parameters": {"InterfaceName": "guest", "Timeout": timer}})
         assert _payload(svc.guest())["Enable"] is False
-        assert json.loads(svc.activation_timer())["status"] == timer
+        assert _guest_seconds_left(svc) == 0
 
     @pytest.mark.destructive
     @pytest.mark.disruptive
@@ -1694,7 +1712,7 @@ class TestE2EWifi:
         if not _payload(svc.status())["Enable"]:
             pytest.skip("Wi-Fi is off; not touching it")
         guest_on = _payload(svc.guest())["Enable"]
-        if guest_on and json.loads(svc.activation_timer())["status"]:
+        if guest_on and _guest_seconds_left(svc):
             pytest.skip("Guest Wi-Fi is on with a timer, which this test couldn't restore")
         try:
             _no_errors(svc.set_enabled(False))
@@ -1885,6 +1903,9 @@ class TestE2EWireguard:
             assert has_endpoint
             client = _wireguard_clients(svc)[name]
             assert (client[0], client[1], client[4]) == (True, False, f"{endpoint};{lan_ip}")
+            # The router keeps only the public key of the configuration's private key. Compared without printing either.
+            same_key = _public_key(config) == client[2]
+            assert same_key
             _no_errors(svc.set_client(name, enabled=False, intranet_access=True))
             assert _wireguard_clients(svc)[name][:2] == (False, True)
             _no_errors(svc.delete_client(name))

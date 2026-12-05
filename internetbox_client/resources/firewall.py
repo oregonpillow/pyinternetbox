@@ -30,7 +30,7 @@ def _chain(ip_version: int, direction: str) -> str:
 
 def _port_range(port: int | str) -> tuple[int, int]:
     """A port, e.g. 443, or a range, e.g. "8000-8010", as (first, last)."""
-    match = re.fullmatch(r"(\d{1,5})(?:\s*-\s*(\d{1,5}))?", str(port).strip())
+    match = re.fullmatch(r"([0-9]{1,5})(?:\s*-\s*([0-9]{1,5}))?", str(port).strip())
     if not match:
         raise ValueError(f'port must be a port such as 443 or a range such as "8000-8010", got {port!r}')
     first, last = int(match[1]), int(match[2] or match[1])
@@ -46,7 +46,7 @@ def _ip_protocols(protocol: str) -> str:
     numbers = []
     for part in str(protocol).split(","):
         number = _IP_PROTOCOLS.get(part.strip().lower(), part.strip())
-        if not number.isdigit() or int(number) > 255:
+        if not (number.isascii() and number.isdigit()) or int(number) > 255:
             raise ValueError(f'protocol must be numbers from 0 to 255 or "gre", "esp" or "ah", separated by commas, got {protocol!r}')
         numbers.append(str(int(number)))
     return ",".join(numbers)
@@ -238,7 +238,8 @@ class Firewall(APIClient):
             enabled (bool): whether the rule is active. Default is True.
 
         Returns:
-            str: response content, including the stored rule
+            str: response content, whose status is the rule's ID, e.g. {"status": "webui_minecraft"}. port_forwarding()
+                has the stored rule.
 
         Raises:
             ValueError: if the rule would send the UDP port of the router's WireGuard VPN server to a device while the
@@ -284,7 +285,8 @@ class Firewall(APIClient):
             enable (bool): True to turn the rule on, False to turn it off. Default is True.
 
         Returns:
-            str: response content, including the stored rule
+            str: response content, whose status is the rule's ID, e.g. {"status": "webui_minecraft"}. port_forwarding()
+                has the stored rule.
 
         Raises:
             ValueError: if there's no such rule, the web UI doesn't show it, or turning it on would send the UDP port of

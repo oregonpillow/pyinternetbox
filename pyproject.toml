@@ -97,6 +97,7 @@ omit = ["internetbox_client/cli.py"]
 
 [dependency-groups]
 dev = [
+    "cryptography>=50.0.2",
     "deptry>=0.25.1",
     "mcp>=2.3.0",
     "pytest>=9.0.2",

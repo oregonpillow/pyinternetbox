@@ -17,6 +17,8 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
+from internetbox_client.resources.wifi import _guest_seconds_left
+
 if TYPE_CHECKING:
     from internetbox_client import InternetBoxClient
     from internetbox_client.exporter import InternetBoxCollector
@@ -214,6 +216,21 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             col.update_gauge(
                 name="internetbox_wifi_interference", value=status["Interference"], labels=labels, description="Wi-Fi interference in %"
             )
+
+    # ── Guest Wi-Fi ───────────────────────────────────────────
+    @collector.register_collector
+    def collect_wifi_guest(col: InternetBoxCollector) -> None:
+        enabled = bool(json.loads(client.wifi.guest()).get("data", {}).get("Enable"))
+        col.update_gauge(
+            name="internetbox_wifi_guest_enabled", value=int(enabled), labels=None, description="Guest Wi-Fi on (1) or off (0)"
+        )
+        # The timer also counts down while the guest Wi-Fi is off.
+        col.update_gauge(
+            name="internetbox_wifi_guest_turns_off_in_seconds",
+            value=_guest_seconds_left(client.wifi) if enabled else 0,
+            labels=None,
+            description="Seconds until the guest Wi-Fi turns itself off, or 0 if it stays on or is off",
+        )
 
     # ── Wi-Fi Spectrum Info ───────────────────────────────────────
     @collector.register_collector

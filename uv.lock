@@ -1019,6 +1019,7 @@ mcp = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "deptry" },
     { name = "mcp" },
     { name = "pytest" },
@@ -1042,6 +1043,7 @@ provides-extras = ["mcp"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "deptry", specifier = ">=0.25.1" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pytest", specifier = ">=9.0.2" },

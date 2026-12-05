@@ -99,6 +99,18 @@ are counters that count since the router last booted.
 - **"Did the router restart in the last day?"** → `increase(internetbox_boots_total[1d]) > 0`.
 - `ibox nmc reboot-history` shows when and why it started the last 10 times.
 
+## Guest Wi-Fi metrics
+
+| Metric                                        | What it shows                                                                    |
+| --------------------------------------------- | -------------------------------------------------------------------------------- |
+| `internetbox_wifi_guest_enabled`              | 1 while the guest Wi-Fi is on, 0 while it's off                                  |
+| `internetbox_wifi_guest_turns_off_in_seconds` | Seconds until the guest Wi-Fi turns itself off, or 0 if it stays on or it is off |
+
+- **"Does the guest Wi-Fi turn off within 10 minutes?"** → `internetbox_wifi_guest_turns_off_in_seconds < 600 > 0`.
+- The timer is set when the guest Wi-Fi is turned on for some hours, e.g. with
+  `ibox wifi set-guest-enabled true --hours 3`. The router keeps counting it down after the guest Wi-Fi is turned off,
+  so the metric is 0 then.
+
 ## Grafana dashboards
 
 Dashboards can be found in the [Grafana folder](https://github.com/oregonpillow/pyinternetbox/tree/master/grafana).
