@@ -54,8 +54,8 @@ docker run -d -p 9101:9101 -e IB_PASSWORD=secret oregonpillow/pyinternetbox:late
 ## 📚 Documentation
 
 - [Getting started](https://oregonpillow.github.io/pyinternetbox/getting-started/): installation, the CLI and the library
-- [Exporter](https://oregonpillow.github.io/pyinternetbox/exporter/): running it, the metrics and the Grafana dashboards
-- [MCP server](https://oregonpillow.github.io/pyinternetbox/mcp/): setup, and what the AI may do
+- [Exporter](https://oregonpillow.github.io/pyinternetbox/exporter/): running it, the metrics, the Grafana dashboards and example alerts
+- [MCP server](https://oregonpillow.github.io/pyinternetbox/mcp/): setup in OpenCode, Claude, VS Code, Codex, Gemini CLI or Hermes Agent, and what the AI may do
 - [Library reference](https://oregonpillow.github.io/pyinternetbox/reference/library/): every method
 - [Contributing](https://oregonpillow.github.io/pyinternetbox/contributing/): development, tests and releasing. Contributions are welcome!
 - [Changelog](https://oregonpillow.github.io/pyinternetbox/changelog/)

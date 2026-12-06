@@ -48,6 +48,11 @@ jobs:
       - name: Run tests
         run: uv run pytest --cov --cov-report=term-missing
 
+      - name: Check the example alerting rules (promtool)
+        run: |
+          docker run --rm -v "$PWD/prometheus:/rules:ro" --entrypoint promtool prom/prometheus:v3.16.0 check rules /rules/alerts.yml
+          docker run --rm -v "$PWD/prometheus:/rules:ro" --entrypoint promtool prom/prometheus:v3.16.0 test rules /rules/alerts.test.yml
+
       # --strict fails on broken links. The release runs these tests first, so the site can't fail after publishing.
       - name: Build the documentation site
         run: uv run --locked --group docs zensical build --clean --strict

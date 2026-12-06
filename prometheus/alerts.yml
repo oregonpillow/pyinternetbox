@@ -1,0 +1,102 @@
+# Example Prometheus alerting rules for the pyinternetbox exporter.
+# What each alert means, and how to use and adapt them: https://oregonpillow.github.io/pyinternetbox/exporter/#alerts
+groups:
+  - name: internetbox
+    rules:
+      # The job name of the exporter's scrape config. Change it if yours is named differently.
+      - alert: InternetBoxExporterDown
+        expr: up{job="pyinternetbox"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The pyinternetbox exporter can't be reached"
+          description: "Prometheus hasn't reached the exporter at {{ $labels.instance }} for 5 minutes, so it has no current metrics of the Internet Box."
+
+      - alert: InternetBoxCollectorFailing
+        expr: internetbox_exporter_collector_success == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The exporter can't read {{ $labels.collector }}"
+          description: "The exporter's {{ $labels.collector }} collector has failed for 5 minutes, so its metrics show older values. All of them fail while the Internet Box restarts or can't be reached. The exporter's log says why."
+
+      - alert: InternetBoxInternetDown
+        expr: internetbox_wan_connected == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The internet connection is down"
+          description: "The Internet Box has had no internet connection for 2 minutes."
+
+      - alert: InternetBoxLineDropped
+        expr: increase(internetbox_wan_line_disconnections_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The internet line went down"
+          description: "The Internet Box counted the internet line going down at the physical layer, e.g. the fiber's light signal, in the last hour."
+
+      - alert: InternetBoxRestarted
+        expr: internetbox_uptime_seconds < 900
+        labels:
+          severity: info
+        annotations:
+          summary: "The Internet Box restarted"
+          description: "The Internet Box started {{ $value | humanizeDuration }} ago, e.g. after a restart, a firmware upgrade or a power cut. `ibox nmc reboot-history` shows why."
+
+      - alert: InternetBoxMemoryHigh
+        expr: >-
+          (internetbox_memory_total_bytes - internetbox_memory_free_bytes - internetbox_memory_buffered_bytes - internetbox_memory_cached_bytes)
+          / internetbox_memory_total_bytes > 0.9
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Internet Box uses most of its memory"
+          description: "The Internet Box has used {{ $value | humanizePercentage }} of its memory for 15 minutes."
+
+      - alert: InternetBoxClockNotSynchronized
+        expr: internetbox_time_synchronized == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Internet Box's clock isn't synchronized"
+          description: "The Internet Box hasn't synchronized its clock with its time servers for 30 minutes, so the times it shows and logs may be wrong."
+
+      - alert: InternetBoxSecondDHCPServer
+        expr: internetbox_dhcp_second_server_detected == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Another DHCP server is on the home network"
+          description: "The Internet Box has noticed another DHCP server on the home network, e.g. a second router, which gives out addresses of its own."
+
+      - alert: InternetBoxLoginFailures
+        expr: increase(internetbox_login_failures_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Wrong password for the Internet Box"
+          description: "Someone tried to log in to the Internet Box with a wrong password in the last 15 minutes. After 5 wrong passwords in a row, it blocks logins for a while."
+
+      - alert: InternetBoxDynDNSNotUpdated
+        expr: internetbox_dyndns_host_up_to_date == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DynDNS host name {{ $labels.hostname }} isn't up to date"
+          description: "The Internet Box hasn't kept {{ $labels.hostname }} ({{ $labels.service }}) up to date for 30 minutes, so it may not lead home. Its status is {{ $labels.status }}."
+
+      - alert: InternetBoxPhoneLineDown
+        expr: internetbox_phone_line_up == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Phone line {{ $labels.line }} doesn't work"
+          description: "The Internet Box's phone line {{ $labels.line }} hasn't worked for 10 minutes."

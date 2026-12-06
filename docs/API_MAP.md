@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Called by the web interface | 239 | 101 |
 | Functions exposed by the router (self-description) | 727 | 369 |
-| Implemented in pyinternetbox | 213 | 70 |
+| Implemented in pyinternetbox | 215 | 70 |
 | Web interface endpoints missing from pyinternetbox | 70 | 42 |
 | Writable parameters (generic `set`) on 315 objects | 1873 | 1873 |
 

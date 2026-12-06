@@ -43,11 +43,15 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
         logger.warning("Could not fetch default labels (ModelName/SerialNumber); they will be empty.")
 
     # ── Devices ───────────────────────────────────────────
+    # The devices' names by MAC address, for metrics from calls that only give the MAC, e.g. Wi-Fi station stats.
+    device_names: dict[str, str] = {}
 
     @collector.register_collector
     def collect_devices(col: InternetBoxCollector) -> None:
         data = json.loads(client.devices.get())
         connected: dict[str, int] = {}
+        device_names.clear()
+        device_names.update({d["PhysAddress"]: d.get("Name", "") for d in data.get("status", []) if d.get("PhysAddress")})
         for device in data.get("status", []):
             if device["Name"] == "internetbox":
                 ibox_labels = {
@@ -747,6 +751,123 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
         except Exception:
             access_points.clear()
             raise
+
+    # ── Wi-Fi devices, per access point ─────────────────────────────
+    station_counts = {
+        "RxBytes": ("rx_bytes", "Bytes the access point received from the device since it joined"),
+        "TxBytes": ("tx_bytes", "Bytes the access point sent to the device since it joined"),
+        "RxPacketCount": ("rx_packets", "Packets the access point received from the device since it joined"),
+        "TxPacketCount": ("tx_packets", "Packets the access point sent to the device since it joined"),
+        "RxErrors": ("rx_errors", "Packets from the device received with errors since it joined"),
+        "TxErrors": ("tx_errors", "Packets to the device that failed to send since it joined"),
+        "Tx_Retransmissions": ("tx_retransmissions", "Packets the access point sent to the device again since it joined"),
+        "Tx_RetransmissionsFailed": (
+            "tx_retransmissions_failed",
+            "Packets the access point sent to the device again without success since it joined",
+        ),
+        "Rx_Retransmissions": ("rx_retransmissions", "Packets the device sent to the access point again since it joined"),
+    }
+
+    @collector.register_collector
+    def collect_wifi_stations(col: InternetBoxCollector) -> None:
+        try:
+            for name, (band, _) in wifi_access_points().items():
+                for station in json.loads(client.wifi.station_stats(name)).get("status") or []:
+                    # The list keeps devices that left, with the counts of their last connection.
+                    if not station.get("Active"):
+                        continue
+                    mac = station.get("MACAddress", "")
+                    labels = {"interface": name, "band": band, "MAC": mac, "Name": device_names.get(mac, "")}
+                    for field, (suffix, description) in station_counts.items():
+                        if field in station:
+                            col.update_counter(
+                                name=f"internetbox_wifi_station_{suffix}", value=station[field], labels=labels, description=description
+                            )
+                    if "ConnectionDuration" in station:
+                        col.update_gauge(
+                            name="internetbox_wifi_station_connected_seconds",
+                            value=station["ConnectionDuration"],
+                            labels=labels,
+                            description="Seconds since the device joined this access point",
+                        )
+        except Exception:
+            access_points.clear()
+            raise
+
+    # ── DynDNS ───────────────────────────────────────────
+    @collector.register_collector
+    def collect_dyndns(col: InternetBoxCollector) -> None:
+        for host in json.loads(client.dyndns.hosts()).get("status") or []:
+            if not host.get("enable"):
+                continue
+            col.update_gauge(
+                name="internetbox_dyndns_host_up_to_date",
+                value=1 if host.get("status") == "UPDATED" else 0,
+                labels={"service": host.get("service", ""), "hostname": host.get("hostname", ""), "status": host.get("status", "")},
+                description="DynDNS host name the router has updated (1) or not (0), e.g. after an error or while DynDNS is off",
+            )
+
+    # ── Clock ───────────────────────────────────────────
+    @collector.register_collector
+    def collect_time(col: InternetBoxCollector) -> None:
+        status = json.loads(client.sysbus.time_status()).get("status", {})
+        if "Status" in status:
+            col.update_gauge(
+                name="internetbox_time_synchronized",
+                value=1 if status["Status"] == "Synchronized" else 0,
+                labels=None,
+                description="Router's clock synchronized with its time servers (1) or not (0)",
+            )
+
+    # ── Internet line drops ─────────────────────────────────────
+    @collector.register_collector
+    def collect_line_disconnections(col: InternetBoxCollector) -> None:
+        status = json.loads(client.nmc.line_disconnections()).get("status", {})
+        if "Count" in status:
+            col.update_counter(
+                name="internetbox_wan_line_disconnections",
+                value=status["Count"],
+                labels=None,
+                description="Times the internet line went down at the physical layer, e.g. the fiber's light signal, as the router counts them",
+            )
+
+    # ── Telephony ───────────────────────────────────────────
+    @collector.register_collector
+    def collect_phone_lines(col: InternetBoxCollector) -> None:
+        for trunk in json.loads(client.voice.trunks()).get("status") or []:
+            if trunk.get("signalingProtocol") != "SIP":
+                continue
+            for line in trunk.get("trunk_lines", []):
+                # Like the web interface: lines that are off aren't a problem.
+                if line.get("enable") == "Enabled":
+                    col.update_gauge(
+                        name="internetbox_phone_line_up",
+                        value=1 if line.get("status") == "Up" else 0,
+                        labels={"line": line.get("name", "")},
+                        description="Phone line working (1) or not (0), as the web interface shows it",
+                    )
+
+    @collector.register_collector
+    def collect_phone_calls(col: InternetBoxCollector) -> None:
+        calls = json.loads(client.voice.call_list()).get("status") or []
+        counts = {"missed": 0, "incoming": 0, "outgoing": 0}
+        unread = 0
+        for call in calls:
+            # How the web interface sorts the calls
+            kind = "missed" if call.get("callType") == "missed" else "outgoing" if call.get("callOrigin") == "local" else "incoming"
+            counts[kind] += 1
+            if kind == "missed" and call.get("viewed") is False:
+                unread += 1
+        for kind, count in counts.items():
+            col.update_gauge(
+                name="internetbox_phone_calls", value=count, labels={"type": kind}, description="Calls of this type in the call list"
+            )
+        col.update_gauge(
+            name="internetbox_phone_missed_calls_unread",
+            value=unread,
+            labels=None,
+            description="Missed calls not marked as read: the number the web interface shows",
+        )
 
 
 def _has_internet(wan: dict) -> bool:

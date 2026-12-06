@@ -1815,6 +1815,7 @@ class TestNMC:
             ("wan_mtu", "/sysbus/NeMo/Intf/data:getParameters", {"name": "MTU", "traverse": "down"}),
             ("reboot_info", "/sysbus/NMC/Reboot:get", {}),
             ("reboot_history", "/sysbus/NMC/Reboot/Reboot:get", {}),
+            ("line_disconnections", "/sysbus/NMC/Debug/L1Disconnection:get", {}),
         ],
     )
     def test_reads_need_the_password(self, mock_session_manager: MagicMock, method: str, endpoint: str, parameters: dict) -> None:
@@ -2011,6 +2012,7 @@ class TestStaticRoutes:
         (Phonebook, "get_contact", "/sysbus/Phonebook:getContactByUniqueID"),  # id param tested separately
         (PowerManagement, "profiles", "/sysbus/PowerManagement:getProfiles"),
         (Scheduler, "complete_schedules", "/sysbus/Scheduler:getCompleteSchedules"),
+        (Sysbus, "time_status", "/sysbus/Time:get"),
         (Temperature, "sensor", "/sysbus/Temperature/Sensor:get"),
         (UserManagement, "user_log", "/sysbus/UserManagement:getUserLog"),
         (UserManagement, "login_counters", "/sysbus/UserManagement:getLoginCounters"),

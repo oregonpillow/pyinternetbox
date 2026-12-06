@@ -8,7 +8,7 @@ pyinternetbox talks to the Swisscom Internet Box the way its web interface does.
 
 - a **Python library**: see [Getting started](getting-started.md#library-usage) and the [library reference](reference/library/index.md)
 - the **`ibox` CLI**, with every library function as a command: see [Getting started](getting-started.md#cli-usage)
-- a **Prometheus exporter** with **Grafana dashboards**: see [Exporter](exporter.md)
+- a **Prometheus exporter** with **Grafana dashboards** and example **alerts**: see [Exporter](exporter.md)
 - an **MCP server**, for AI apps such as OpenCode or Claude Desktop: see [MCP server](mcp.md)
 
 ```sh

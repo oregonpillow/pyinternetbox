@@ -1,0 +1,216 @@
+# Unit tests for alerts.yml: promtool test rules prometheus/alerts.test.yml
+# Each alert fires when it should, with the expected text, and stays quiet otherwise.
+rule_files:
+  - alerts.yml
+evaluation_interval: 30s
+tests:
+  # Exporter down 6 minutes: fires after 5. A healthy one doesn't.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="pyinternetbox",instance="nas:9101"}'
+        values: "0x12"
+      - series: 'up{job="pyinternetbox",instance="ok:9101"}'
+        values: "1x12"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: InternetBoxExporterDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: InternetBoxExporterDown
+        exp_alerts:
+          - exp_labels:
+              { severity: warning, job: pyinternetbox, instance: "nas:9101" }
+            exp_annotations:
+              summary: "The pyinternetbox exporter can't be reached"
+              description: "Prometheus hasn't reached the exporter at nas:9101 for 5 minutes, so it has no current metrics of the Internet Box."
+
+  # A failing collector, and one that recovers before 5 minutes.
+  - interval: 30s
+    input_series:
+      - series: 'internetbox_exporter_collector_success{collector="devices"}'
+        values: "0x12"
+      - series: 'internetbox_exporter_collector_success{collector="dhcp"}'
+        values: "0x4 1x8"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: InternetBoxCollectorFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, collector: devices }
+            exp_annotations:
+              summary: "The exporter can't read devices"
+              description: "The exporter's devices collector has failed for 5 minutes, so its metrics show older values. All of them fail while the Internet Box restarts or can't be reached. The exporter's log says why."
+
+  # Internet down: not after 1 minute, after 2. Back up: resolved.
+  - interval: 30s
+    input_series:
+      - series: 'internetbox_wan_connected{link_type="gpon",protocol="dhcp"}'
+        values: "1 0x6 1x4"
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: InternetBoxInternetDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: InternetBoxInternetDown
+        exp_alerts:
+          - exp_labels: { severity: critical, link_type: gpon, protocol: dhcp }
+            exp_annotations:
+              summary: "The internet connection is down"
+              description: "The Internet Box has had no internet connection for 2 minutes."
+      - eval_time: 5m30s
+        alertname: InternetBoxInternetDown
+        exp_alerts: []
+
+  # Line drops: a count going up fires for an hour; a constant count doesn't fire.
+  - interval: 1m
+    input_series:
+      - series: 'internetbox_wan_line_disconnections_total{internetbox_model="IB4-00"}'
+        values: "0x10 1x80"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: InternetBoxLineDropped
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: InternetBoxLineDropped
+        exp_alerts:
+          - exp_labels: { severity: warning, internetbox_model: IB4-00 }
+            exp_annotations:
+              summary: "The internet line went down"
+              description: "The Internet Box counted the internet line going down at the physical layer, e.g. the fiber's light signal, in the last hour."
+      - eval_time: 80m
+        alertname: InternetBoxLineDropped
+        exp_alerts: []
+
+  # A restart: the uptime drops, and the alert stops after 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: "internetbox_uptime_seconds"
+        values: "220000+60x4 60+60x20"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: InternetBoxRestarted
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: InternetBoxRestarted
+        exp_alerts:
+          - exp_labels: { severity: info }
+            exp_annotations:
+              summary: "The Internet Box restarted"
+              description: "The Internet Box started 3m 0s ago, e.g. after a restart, a firmware upgrade or a power cut. `ibox nmc reboot-history` shows why."
+      - eval_time: 20m
+        alertname: InternetBoxRestarted
+        exp_alerts: []
+
+  # Memory: an Internet Box 4's usual 35 % doesn't fire; 95 % for 15 minutes does.
+  - interval: 1m
+    input_series:
+      - series: "internetbox_memory_total_bytes"
+        values: "1000000x40"
+      - series: "internetbox_memory_free_bytes"
+        values: "500000x10 20000x30"
+      - series: "internetbox_memory_buffered_bytes"
+        values: "40000x10 10000x30"
+      - series: "internetbox_memory_cached_bytes"
+        values: "110000x10 20000x30"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: InternetBoxMemoryHigh
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: InternetBoxMemoryHigh
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The Internet Box uses most of its memory"
+              description: "The Internet Box has used 95% of its memory for 15 minutes."
+
+  - interval: 1m
+    input_series:
+      - series: "internetbox_time_synchronized"
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: InternetBoxClockNotSynchronized
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: InternetBoxClockNotSynchronized
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The Internet Box's clock isn't synchronized"
+              description: "The Internet Box hasn't synchronized its clock with its time servers for 30 minutes, so the times it shows and logs may be wrong."
+
+  - interval: 1m
+    input_series:
+      - series: "internetbox_dhcp_second_server_detected"
+        values: "0 1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: InternetBoxSecondDHCPServer
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: InternetBoxSecondDHCPServer
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Another DHCP server is on the home network"
+              description: "The Internet Box has noticed another DHCP server on the home network, e.g. a second router, which gives out addresses of its own."
+
+  # One wrong password fires for 15 minutes. A count that stays at 1, e.g. from before, doesn't.
+  # A restart that resets the count to 0 doesn't either.
+  - interval: 1m
+    input_series:
+      - series: "internetbox_login_failures_total"
+        values: "1x5 2x30 0x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: InternetBoxLoginFailures
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: InternetBoxLoginFailures
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Wrong password for the Internet Box"
+              description: "Someone tried to log in to the Internet Box with a wrong password in the last 15 minutes. After 5 wrong passwords in a row, it blocks logins for a while."
+      - eval_time: 25m
+        alertname: InternetBoxLoginFailures
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: InternetBoxLoginFailures
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'internetbox_dyndns_host_up_to_date{service="Swisscom",hostname="home.example.ch",status="BLOCKED"}'
+        values: "0x40"
+      - series: 'internetbox_dyndns_host_up_to_date{service="No-IP",hostname="ok.example.org",status="UPDATED"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: InternetBoxDynDNSNotUpdated
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                service: Swisscom,
+                hostname: home.example.ch,
+                status: BLOCKED,
+              }
+            exp_annotations:
+              summary: "DynDNS host name home.example.ch isn't up to date"
+              description: "The Internet Box hasn't kept home.example.ch (Swisscom) up to date for 30 minutes, so it may not lead home. Its status is BLOCKED."
+
+  - interval: 1m
+    input_series:
+      - series: 'internetbox_phone_line_up{line="LINE1"}'
+        values: "0x15"
+      - series: 'internetbox_phone_line_up{line="LINE2"}'
+        values: "1x15"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: InternetBoxPhoneLineDown
+        exp_alerts:
+          - exp_labels: { severity: warning, line: LINE1 }
+            exp_annotations:
+              summary: "Phone line LINE1 doesn't work"
+              description: "The Internet Box's phone line LINE1 hasn't worked for 10 minutes."

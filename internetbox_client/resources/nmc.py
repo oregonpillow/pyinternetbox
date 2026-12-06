@@ -73,6 +73,20 @@ class NMC(APIClient):
         data = {"parameters": {}}
         return self.post("/sysbus/NMC:getIPConflicts", data, auth_required=False)
 
+    def line_disconnections(self) -> str:
+        """Count the times the internet line went down, by the router's name for it: disconnections at layer 1, the
+        physical connection, e.g. the fiber's light signal.
+
+        On an Internet Box 4 up for 2.5 days, "Count" was 0 and "LastOccurrence" "0001-01-01T00:00:00Z", i.e. never.
+        Whether the count starts again when the router restarts is unknown. Not in the web interface.
+
+        Returns:
+            str: response content, e.g. {"status": {"Count": 0, "LastOccurrence": "0001-01-01T00:00:00Z"}}
+
+        """
+        data = {"parameters": {}}
+        return self.post("/sysbus/NMC/Debug/L1Disconnection:get", data)
+
     def wan_status(self, details: bool = False) -> str:
         """Get the internet connection's status: link type and state, protocol and connection state.
 

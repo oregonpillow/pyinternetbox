@@ -91,6 +91,42 @@ class TestInternetBoxCollector:
         col._run_callbacks()
         assert "test_static 7.0" in _metrics_text(col)
 
+    def test_collector_health(self) -> None:
+        """Each collector's last run, by its name without "collect_", e.g. a failure that left its metrics as they were."""
+        col = InternetBoxCollector(client=MagicMock())
+        fail = False
+
+        @col.register_collector
+        def collect_wifi(c: InternetBoxCollector) -> None:
+            if fail:
+                raise RuntimeError("router unreachable")
+            c.update_gauge("test_wifi_up", 1)
+
+        @col.register_collector
+        def other(c: InternetBoxCollector) -> None:
+            c.update_gauge("test_other", 1)
+
+        col._run_callbacks()
+        text = _metrics_text(col)
+        assert "# TYPE internetbox_exporter_collector_success gauge" in text
+        assert 'internetbox_exporter_collector_success{collector="wifi"} 1.0' in text
+        assert 'internetbox_exporter_collector_success{collector="other"} 1.0' in text
+        assert 'internetbox_exporter_collector_duration_seconds{collector="wifi"}' in text
+
+        fail = True
+        col._run_callbacks()
+        text = _metrics_text(col)
+        assert 'internetbox_exporter_collector_success{collector="wifi"} 0.0' in text
+        assert 'internetbox_exporter_collector_success{collector="other"} 1.0' in text
+        assert "test_wifi_up 1.0" in text
+
+    def test_collector_health_has_the_default_labels(self) -> None:
+        col = InternetBoxCollector(client=MagicMock())
+        col.default_labels = {"internetbox_model": "IB4-00"}
+        col.register_collector(lambda c: None)
+        col._run_callbacks()
+        assert 'internetbox_exporter_collector_success{collector="<lambda>",internetbox_model="IB4-00"} 1.0' in _metrics_text(col)
+
 
 # Shape of DNS/Server:getMetrics on an Internet Box 4, with a second DNS server added.
 _DNS_METRICS = {
@@ -222,8 +258,11 @@ def _collector(client: MagicMock, *names: str) -> InternetBoxCollector:
 
 
 def _samples(col: InternetBoxCollector) -> dict[str, float]:
-    """The samples by name and labels, e.g. {'internetbox_devices_connected{interface="wl0"}': 2.0}."""
-    lines = [line.rsplit(" ", 1) for line in _metrics_text(col).splitlines() if line and not line.startswith("#")]
+    """The samples by name and labels, e.g. {'internetbox_devices_connected{interface="wl0"}': 2.0}. Leaves out the
+    exporter's own metrics about its collectors."""
+    lines = [
+        line.rsplit(" ", 1) for line in _metrics_text(col).splitlines() if line and not line.startswith(("#", "internetbox_exporter_"))
+    ]
     return {sample: float(value) for sample, value in lines}
 
 
@@ -397,6 +436,9 @@ class TestWifiAccessPointMetrics:
         # Shape of NeMo/Intf/<access point>/AssociationCount:get on an Internet Box 4.
         counts = {"Success": 23, "Fail": 19, "FailSecurity": 0, "Disconnect": 22, "FastReconnects": 7, "ResetCounters": False}
         client.wifi.association_counts.side_effect = lambda name: json.dumps({"status": counts})
+        # NeMo/Intf/<access point>:getStationStats: a device connected to wl0 and one that left.
+        stations = {"wl0": [_STATION, {**_STATION, "MACAddress": "AA:AA:AA:AA:AA:03", "Active": False}], "wl1": [], "wlguest2": []}
+        client.wifi.station_stats.side_effect = lambda name: json.dumps({"status": stations[name]})
         return client
 
     def test_guest_traffic(self) -> None:
@@ -428,7 +470,12 @@ class TestWifiAccessPointMetrics:
         client.wifi._access_points.assert_called_once()
 
     @pytest.mark.parametrize(
-        "collector,call", [("collect_wifi_guest_traffic", "sysbus.net_dev_stats"), ("collect_wifi_associations", "wifi.association_counts")]
+        "collector,call",
+        [
+            ("collect_wifi_guest_traffic", "sysbus.net_dev_stats"),
+            ("collect_wifi_associations", "wifi.association_counts"),
+            ("collect_wifi_stations", "wifi.station_stats"),
+        ],
     )
     def test_access_points_found_again_after_an_error(self, collector: str, call: str) -> None:
         """e.g. after the router's access points changed."""
@@ -440,6 +487,54 @@ class TestWifiAccessPointMetrics:
         assert client.wifi._access_points.call_count == 1
         col._run_callbacks()
         assert client.wifi._access_points.call_count == 2
+
+    def test_stations(self) -> None:
+        """The devices connected now, with their names from the device list."""
+        client = self._client()
+        client.devices.get.return_value = json.dumps(
+            {"status": [_device("AA:AA:AA:AA:AA:02", "phone", "lan edev mac physical wifi", True, "wl0", PhysAddress="AA:AA:AA:AA:AA:02")]}
+        )
+        col = _collector(client, "collect_devices", "collect_wifi_stations")
+        col._run_callbacks()
+        samples = {k: v for k, v in _samples(col).items() if k.startswith("internetbox_wifi_station_")}
+        labels = '{MAC="AA:AA:AA:AA:AA:02",Name="phone",band="5GHz",interface="wl0"}'
+        assert samples == {
+            f"internetbox_wifi_station_rx_bytes_total{labels}": 258466881,
+            f"internetbox_wifi_station_tx_bytes_total{labels}": 15788889853,
+            f"internetbox_wifi_station_rx_packets_total{labels}": 1272293,
+            f"internetbox_wifi_station_tx_packets_total{labels}": 3737345,
+            f"internetbox_wifi_station_rx_errors_total{labels}": 0,
+            f"internetbox_wifi_station_tx_errors_total{labels}": 5,
+            f"internetbox_wifi_station_tx_retransmissions_total{labels}": 178832,
+            f"internetbox_wifi_station_tx_retransmissions_failed_total{labels}": 5,
+            f"internetbox_wifi_station_rx_retransmissions_total{labels}": 3374,
+            f"internetbox_wifi_station_connected_seconds{labels}": 57047,
+        }
+
+    def test_station_not_in_the_device_list(self) -> None:
+        col = _collector(self._client(), "collect_wifi_stations")
+        col._run_callbacks()
+        assert _samples(col)['internetbox_wifi_station_tx_errors_total{MAC="AA:AA:AA:AA:AA:02",Name="",band="5GHz",interface="wl0"}'] == 5
+
+
+# Shape of an entry of NeMo/Intf/<access point>:getStationStats on an Internet Box 4, shortened.
+_STATION = {
+    "MACAddress": "AA:AA:AA:AA:AA:02",
+    "Active": True,
+    "DeviceType": "Data",
+    "SignalStrength": -46,
+    "RxBytes": 258466881,
+    "TxBytes": 15788889853,
+    "RxPacketCount": 1272293,
+    "TxPacketCount": 3737345,
+    "RxErrors": 0,
+    "TxErrors": 5,
+    "Retransmissions": 0,
+    "Tx_Retransmissions": 178832,
+    "Tx_RetransmissionsFailed": 5,
+    "Rx_Retransmissions": 3374,
+    "ConnectionDuration": 57047,
+}
 
 
 # Shape of DHCPv4/Server/Stats:get on an Internet Box 4.
@@ -508,3 +603,112 @@ def test_logins_are_counters() -> None:
     col._run_callbacks()
     assert "# TYPE internetbox_login_failures_total counter" in _metrics_text(col)
     assert _samples(col) == {"internetbox_login_successes_total": 146, "internetbox_login_failures_total": 1}
+
+
+class TestDynDNS:
+    @staticmethod
+    def _collect(*hosts: dict) -> dict[str, float]:
+        client = _client()
+        client.dyndns.hosts.return_value = json.dumps({"status": list(hosts)})
+        col = _collector(client, "collect_dyndns")
+        col._run_callbacks()
+        return _samples(col)
+
+    # Shape of a host of DynDNS:getHosts on an Internet Box 4, without its user name and password.
+    HOST = {
+        "service": "Swisscom",
+        "hostname": "home.example.ch",
+        "status": "UPDATED",
+        "last_update": "2026-12-05T11:58:37Z",
+        "enable": True,
+    }
+
+    @pytest.mark.parametrize("status,up_to_date", [("UPDATED", 1), ("BLOCKED", 0), ("ERROR", 0)])
+    def test_host(self, status: str, up_to_date: int) -> None:
+        assert self._collect({**self.HOST, "status": status}) == {
+            f'internetbox_dyndns_host_up_to_date{{hostname="home.example.ch",service="Swisscom",status="{status}"}}': up_to_date
+        }
+
+    def test_hosts_that_are_off_are_left_out(self) -> None:
+        assert self._collect({**self.HOST, "enable": False, "status": "DISABLED"}) == {}
+
+
+@pytest.mark.parametrize("status,synchronized", [("Synchronized", 1), ("Unsynchronized", 0), ("Error_FailedToSynchronize", 0)])
+def test_time_synchronized(status: str, synchronized: int) -> None:
+    client = _client()
+    # Shape of Time:get on an Internet Box 4, shortened.
+    client.sysbus.time_status.return_value = json.dumps({"status": {"Enable": True, "Status": status, "SyncMode": "openntpd"}})
+    col = _collector(client, "collect_time")
+    col._run_callbacks()
+    assert _samples(col) == {"internetbox_time_synchronized": synchronized}
+
+
+def test_line_disconnections_are_a_counter() -> None:
+    client = _client()
+    # Shape of NMC/Debug/L1Disconnection:get on an Internet Box 4, with a count.
+    client.nmc.line_disconnections.return_value = json.dumps({"status": {"Count": 2, "LastOccurrence": "2026-12-04T03:12:09Z"}})
+    col = _collector(client, "collect_line_disconnections")
+    col._run_callbacks()
+    assert "# TYPE internetbox_wan_line_disconnections_total counter" in _metrics_text(col)
+    assert _samples(col) == {"internetbox_wan_line_disconnections_total": 2}
+
+
+class TestPhone:
+    @staticmethod
+    def _line(name: str, enable: str, status: str) -> dict:
+        return {"name": name, "enable": enable, "status": status, "event_subscribe_lines": []}
+
+    def test_lines_that_are_on(self) -> None:
+        """Like the web interface: a line works when it's "Up". Lines that are off aren't listed."""
+        client = _client()
+        # Shape of VoiceService/VoiceApplication:listTrunks on an Internet Box 4.
+        lines = [self._line("LINE1", "Enabled", "Up"), self._line("LINE2", "Enabled", "Error"), self._line("LINE3", "Disabled", "Disabled")]
+        client.voice.trunks.return_value = json.dumps(
+            {
+                "status": [
+                    {"name": "SIP-Trunk", "signalingProtocol": "SIP", "enable": "Enabled", "trunk_lines": lines},
+                    # The web interface only reads the SIP trunk.
+                    {"name": "Other", "signalingProtocol": "MGCP", "trunk_lines": [self._line("LINE9", "Enabled", "Up")]},
+                ]
+            }
+        )
+        col = _collector(client, "collect_phone_lines")
+        col._run_callbacks()
+        assert _samples(col) == {'internetbox_phone_line_up{line="LINE1"}': 1, 'internetbox_phone_line_up{line="LINE2"}': 0}
+
+    def test_no_phone_service(self) -> None:
+        """An Internet Box 4 without phone service lists its ten lines as off."""
+        client = _client()
+        lines = [self._line(f"LINE{n}", "Disabled", "Disabled") for n in range(1, 11)]
+        client.voice.trunks.return_value = json.dumps({"status": [{"name": "SIP-Trunk", "signalingProtocol": "SIP", "trunk_lines": lines}]})
+        col = _collector(client, "collect_phone_lines")
+        col._run_callbacks()
+        assert _samples(col) == {}
+
+    def test_calls(self) -> None:
+        """Sorted like the web interface, which also counts the missed calls not marked as read."""
+        client = _client()
+        calls = [
+            {"callId": "1", "callType": "missed", "callOrigin": "external", "viewed": False},
+            {"callId": "2", "callType": "missed", "callOrigin": "external", "viewed": True},
+            {"callId": "3", "callType": "succeeded", "callOrigin": "external", "viewed": True},
+            {"callId": "4", "callType": "succeeded", "callOrigin": "local", "viewed": True},
+            {"callId": "5", "callType": "succeeded", "callOrigin": "local", "viewed": False},
+        ]
+        client.voice.call_list.return_value = json.dumps({"status": calls})
+        col = _collector(client, "collect_phone_calls")
+        col._run_callbacks()
+        assert _samples(col) == {
+            'internetbox_phone_calls{type="missed"}': 2,
+            'internetbox_phone_calls{type="incoming"}': 1,
+            'internetbox_phone_calls{type="outgoing"}': 2,
+            "internetbox_phone_missed_calls_unread": 1,
+        }
+
+    def test_empty_call_list(self) -> None:
+        client = _client()
+        client.voice.call_list.return_value = json.dumps({"status": []})
+        col = _collector(client, "collect_phone_calls")
+        col._run_callbacks()
+        assert _samples(col)["internetbox_phone_missed_calls_unread"] == 0
+        assert _samples(col)['internetbox_phone_calls{type="missed"}'] == 0

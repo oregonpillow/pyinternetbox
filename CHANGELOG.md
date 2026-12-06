@@ -4,6 +4,25 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
+The exporter shows each Wi-Fi device's traffic and link quality, drops of the internet line, and whether the router's clock, DynDNS host names and phone lines work. It now also shows when it couldn't read part of the router, and comes with example Prometheus alerts. The MCP server's setup is documented for Claude, VS Code, Codex, Gemini CLI and Hermes Agent.
+
+### Added
+
+- **Exporter**: what each access point counts for each Wi-Fi device connected to it, the guest Wi-Fi's included: the bytes and packets sent and received, errors, packets sent again, and the time since the device joined, e.g. `internetbox_wifi_station_tx_bytes_total`, `internetbox_wifi_station_tx_retransmissions_total` or `internetbox_wifi_station_connected_seconds`. A high share of packets sent again shows a poor Wi-Fi link. The metrics carry the device's name and MAC address. Unlike the router's per-device totals over the last day, week and month, they update with every collection. See [Wi-Fi device metrics](https://oregonpillow.github.io/pyinternetbox/exporter/#wi-fi-device-metrics).
+- **Exporter**: whether each of its collectors, e.g. `devices`, could read the router the last time, and how long that took (`internetbox_exporter_collector_success`, `internetbox_exporter_collector_duration_seconds`). A collector that fails, e.g. while the router restarts, keeps its metrics' last values: these show which ones are out of date. See [Exporter health metrics](https://oregonpillow.github.io/pyinternetbox/exporter/#exporter-health-metrics).
+- **Exporter**: whether the router keeps each DynDNS host name up to date (`internetbox_dyndns_host_up_to_date`).
+- **Exporter**: the phone, as the web interface shows it: whether each phone line that's on works (`internetbox_phone_line_up`), the calls in the call list by type, missed, incoming or outgoing (`internetbox_phone_calls`), and the missed calls not marked as read (`internetbox_phone_missed_calls_unread`).
+- **Clock sync**: whether the router's clock is synchronized with its time servers (`sysbus.time_status()`, `ibox sysbus time-status`, and `internetbox_time_synchronized` in the exporter).
+- **Internet line drops**: by the router's name for it, how often the internet line went down at the physical layer, e.g. the fiber's light signal (`nmc.line_disconnections()`, `ibox nmc line-disconnections`, and `internetbox_wan_line_disconnections_total` in the exporter).
+- **Example alerts**: Prometheus alerting rules for the exporter's metrics in the repository's `prometheus/alerts.yml`, e.g. when the internet is down, the internet line dropped, the router restarted, someone used a wrong password or another DHCP server is on the home network. `prometheus/alerts.test.yml` tests them with promtool. See [Alerts](https://oregonpillow.github.io/pyinternetbox/exporter/#alerts).
+- **Documentation**: how to add the MCP server to Claude Code, Claude Desktop, VS Code (GitHub Copilot), Codex, Gemini CLI and Hermes Agent, besides OpenCode. Each app has its own settings file, and its own way to pass the router password on to the server. See [MCP server](https://oregonpillow.github.io/pyinternetbox/mcp/#setup).
+
+### Fixed
+
+- **Documentation**: what `voice.trunks()` and `voice.call_list()` return: when the web interface shows a phone line as working, and a call as missed, incoming or outgoing. The exporter page no longer says it has only a sample of the metrics, and has example queries for the new metrics.
+
 ## [0.6.0] - 2026-12-06
 
 The exporter shows much more: which devices are online, whether the internet connection is up, the router's uptime and memory, packet errors, the guest Wi-Fi's traffic, and how often devices join the Wi-Fi, ask for an address or log in to the router. The library and `ibox` can read those last counts too. See [Exporter](https://oregonpillow.github.io/pyinternetbox/exporter/) for what each metric shows, with example queries.
@@ -173,7 +192,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.2...v0.4.0

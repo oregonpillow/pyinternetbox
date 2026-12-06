@@ -49,8 +49,6 @@ The last three aren't in the web interface. [LiveboxMonitor](https://github.com/
 
 Reads that aren't in the web interface either, which the exporter could use. What they count is known from their names and answers only:
 
-- The clock's sync with its time servers (`Status` "Synchronized") → `Time:get`
-- Fiber line drops → `NMC.Debug.L1Disconnection:get` (`Count`, `LastOccurrence`)
 - The network processor's health monitor → `NMC.BCMRunner.HealthMonitor:get` (`FailureCount`, `RebootCount`)
 - The devices far from a Wi-Fi access point → `NeMo.Intf.{id}:getFarAssociatedDevicesCount`
 - Samples of each Wi-Fi device's signal, throughput and link speed → `SSW.FeatureConfig.LongStats:getLongHistoryStats`

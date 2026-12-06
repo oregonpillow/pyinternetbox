@@ -1115,6 +1115,11 @@ class TestE2ENMC:
     def test_ip_conflicts(self, svc):
         _ok(svc.ip_conflicts())
 
+    def test_line_disconnections(self, svc):
+        status = _payload(svc.line_disconnections())
+        assert isinstance(status["Count"], int)
+        assert isinstance(status["LastOccurrence"], str)
+
     def test_wan_status(self, svc):
         _ok(svc.wan_status())
 
@@ -1428,6 +1433,10 @@ class TestE2ESysbus:
 
     def test_time(self, svc):
         _ok(svc.time())
+
+    def test_time_status(self, svc):
+        """The router has set its clock from a time server by the time the tests run."""
+        assert _payload(svc.time_status())["Status"] == "Synchronized"
 
     def test_mibs(self, svc):
         _ok(svc.mibs())
@@ -2061,10 +2070,21 @@ class TestE2EExporter:
             "internetbox_dhcp_messages_received_total",
             "internetbox_dhcp_second_server_detected",
             "internetbox_login_successes_total",
+            "internetbox_exporter_collector_success",
+            "internetbox_time_synchronized",
+            "internetbox_wan_line_disconnections_total",
+            "internetbox_phone_calls",
         ],
     )
     def test_metric(self, metrics, name):
         assert re.search(rf"^{name}[{{ ]", metrics, re.MULTILINE)
+
+    def test_wifi_stations_have_names(self, metrics):
+        """The Wi-Fi devices connected now are in the device list too."""
+        stations = re.findall(r"^internetbox_wifi_station_connected_seconds\{([^}]*)\}", metrics, re.MULTILINE)
+        if not stations:
+            pytest.skip("No Wi-Fi device connected")
+        assert not [labels for labels in stations if 'Name=""' in labels]
 
 
 class TestE2EMCP:

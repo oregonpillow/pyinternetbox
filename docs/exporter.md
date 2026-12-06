@@ -1,7 +1,7 @@
 # Exporter
 
 The exporter exposes router metrics in [Prometheus](https://prometheus.io/) format on port `9101`.
-Only a sample of metrics are currently implemented - contributions are welcome!
+They cover the internet connection and its traffic, the Wi-Fi, the devices on the home network, the router itself, and its DHCP, DNS, DynDNS, VPN and phone services. Missing something the router knows? See [Contributing](contributing/index.md).
 
 It needs the router password (`IB_PASSWORD`, see [Environment variables](reference/environment-variables.md)), and stops straight away if it's missing or the router refuses it. If the router can't be reached, e.g. while it restarts, the exporter keeps trying.
 
@@ -107,18 +107,23 @@ are counters that count since the router last booted.
 
 ## Router metrics
 
-| Metric                              | Labels                  | What it shows                                                                                                                                      |
-| ----------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `internetbox_wan_connected`         | `link_type`, `protocol` | 1 while the internet connection is up, as the web interface shows it: the line is up and the router has its address from the provider, 0 otherwise |
-| `internetbox_memory_total_bytes`    |                         | The router's memory (RAM)                                                                                                                          |
-| `internetbox_memory_free_bytes`     |                         | Memory the router doesn't use                                                                                                                      |
-| `internetbox_memory_buffered_bytes` |                         | Memory the router uses for buffers, and frees when needed                                                                                          |
-| `internetbox_memory_cached_bytes`   |                         | Memory the router uses to cache files, and frees when needed                                                                                       |
+| Metric                                      | Labels                  | What it shows                                                                                                                                                                                 |
+| ------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internetbox_wan_connected`                 | `link_type`, `protocol` | 1 while the internet connection is up, as the web interface shows it: the line is up and the router has its address from the provider, 0 otherwise                                            |
+| `internetbox_memory_total_bytes`            |                         | The router's memory (RAM)                                                                                                                                                                     |
+| `internetbox_memory_free_bytes`             |                         | Memory the router doesn't use                                                                                                                                                                 |
+| `internetbox_memory_buffered_bytes`         |                         | Memory the router uses for buffers, and frees when needed                                                                                                                                     |
+| `internetbox_memory_cached_bytes`           |                         | Memory the router uses to cache files, and frees when needed                                                                                                                                  |
+| `internetbox_wan_line_disconnections_total` |                         | By the router's name for it, the times the internet line went down at the physical layer, e.g. the fiber's light signal. It's unknown whether the count starts again when the router restarts |
+| `internetbox_time_synchronized`             |                         | 1 while the router's clock is synchronized with its time servers, 0 otherwise                                                                                                                 |
 
 - **"Is the internet down?"** → `internetbox_wan_connected == 0`. `internetbox_device_internetbox_gpon_up_state` only
   shows whether the fiber line is up.
+- **"Did the fiber line drop today?"** → `increase(internetbox_wan_line_disconnections_total[1d]) > 0`. An Internet Box
+  4 counted none over 2.5 days, so this is untested with real drops.
 - **"How much memory does the router use?"** →
   `internetbox_memory_total_bytes - internetbox_memory_free_bytes - internetbox_memory_buffered_bytes - internetbox_memory_cached_bytes`.
+- `ibox sysbus time-status` shows the time servers and more about the clock.
 
 ## Device metrics
 
@@ -132,6 +137,31 @@ are counters that count since the router last booted.
 - **"Is the printer offline?"** → `internetbox_device_active{Name="printer"} == 0`.
 - Devices behind a switch count on the port the switch is plugged into.
 - `band` is e.g. `5GHz`, and `standard` the Wi-Fi standard the device uses, e.g. `ax` for Wi-Fi 6.
+
+## Wi-Fi device metrics
+
+What each access point counts for each Wi-Fi device connected to it, the guest Wi-Fi's included. `rx`/`tx` are from
+the **access point's point of view**: `tx` is what it sent to the device, i.e. the device's download. The labels are
+`interface` (the access point, e.g. `wl0` or `wlguest2`), `band`, and the device's `MAC` and `Name` from the device
+list.
+
+| Metric                                                                                    | What it counts since the device joined                                                                                           |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `internetbox_wifi_station_rx_bytes_total` / `internetbox_wifi_station_tx_bytes_total`     | Bytes from and to the device                                                                                                     |
+| `internetbox_wifi_station_rx_packets_total` / `internetbox_wifi_station_tx_packets_total` | Packets from and to the device                                                                                                   |
+| `internetbox_wifi_station_rx_errors_total` / `internetbox_wifi_station_tx_errors_total`   | Packets from the device received with errors, and packets to it that failed                                                      |
+| `internetbox_wifi_station_tx_retransmissions_total`                                       | By the router's name for it, packets the access point sent to the device again                                                   |
+| `internetbox_wifi_station_tx_retransmissions_failed_total`                                | By the router's name for it, packets it sent again without success. It matched `tx_errors` for every device on an Internet Box 4 |
+| `internetbox_wifi_station_rx_retransmissions_total`                                       | By the router's name for it, packets the device sent again                                                                       |
+| `internetbox_wifi_station_connected_seconds`                                              | Not a count: the seconds since the device joined                                                                                 |
+
+- **"Which device downloads the most over Wi-Fi?"** → `topk(3, rate(internetbox_wifi_station_tx_bytes_total[5m]) * 8)`
+  (bits per second). Unlike the per-device rolling totals, these update with every collection.
+- **"Which device has a poor Wi-Fi link?"** →
+  `rate(internetbox_wifi_station_tx_retransmissions_total[15m]) / rate(internetbox_wifi_station_tx_packets_total[15m])`,
+  the share of packets sent again. An Internet Box 4's four Wi-Fi devices had 2 to 8 % since they joined.
+- The counts start again when a device joins again; `rate()` and `increase()` handle this. A device's metrics disappear
+  when it leaves.
 
 ## Wi-Fi join metrics
 
@@ -191,6 +221,89 @@ last started.
 - The timer is set when the guest Wi-Fi is turned on for some hours, e.g. with
   `ibox wifi set-guest-enabled true --hours 3`. The router keeps counting it down after the guest Wi-Fi is turned off,
   so the metric is 0 then.
+
+## DynDNS metrics
+
+`internetbox_dyndns_host_up_to_date` is 1 for each DynDNS host name the router keeps up to date with its public IP
+address: its `status` is `UPDATED`. It's 0 with any other `status`, e.g. `BLOCKED` while DynDNS is off for all hosts
+(`ibox dyndns set-enabled`). The labels are `service` (e.g. `Swisscom`), `hostname` and `status`. Hosts that are off
+aren't listed.
+
+- **"Can I still reach home by name?"** → `internetbox_dyndns_host_up_to_date == 0`.
+
+## Phone metrics
+
+| Metric                                  | Labels | What it shows                                                                                          |
+| --------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------ |
+| `internetbox_phone_line_up`             | `line` | 1 while a phone line works, as the web interface shows it (its status is `Up`), 0 otherwise            |
+| `internetbox_phone_calls`               | `type` | The calls in the router's call list: `missed`, `incoming` or `outgoing`, sorted like the web interface |
+| `internetbox_phone_missed_calls_unread` |        | Missed calls not marked as read: the number the web interface shows                                    |
+
+- Only lines that are on are listed, e.g. `LINE1`: on an Internet Box 4 with all ten lines off, there are none.
+- **"Is the phone line down?"** → `internetbox_phone_line_up == 0`.
+- Deleting calls from the call list (`ibox voice clear-call-list`) lowers `internetbox_phone_calls`.
+
+## Exporter health metrics
+
+The exporter reads the router in parts, its collectors, e.g. `devices` or `wifi_stations`. If one fails, e.g. while the
+router restarts, its metrics keep the values they had, and the exporter logs the error.
+
+| Metric                                            | Labels      | What it shows                                                    |
+| ------------------------------------------------- | ----------- | ---------------------------------------------------------------- |
+| `internetbox_exporter_collector_success`          | `collector` | 1 if the collector's last run worked, 0 if its metrics are older |
+| `internetbox_exporter_collector_duration_seconds` | `collector` | How long the collector's last run took                           |
+
+- **"Are some metrics out of date?"** → `internetbox_exporter_collector_success == 0`.
+- **"Why does a collection take long?"** → `topk(3, internetbox_exporter_collector_duration_seconds)`. Reading the
+  device list takes the longest: about 1 second on an Internet Box 4.
+
+## Alerts
+
+[`prometheus/alerts.yml`](https://github.com/oregonpillow/pyinternetbox/blob/master/prometheus/alerts.yml) has example
+alerting rules. Copy it next to your Prometheus config, and add it there:
+
+```yaml
+rule_files:
+  - alerts.yml
+```
+
+Prometheus then shows the alerts on its Alerts page. To be notified, e.g. by email or in a chat app, set up
+[Alertmanager](https://prometheus.io/docs/alerting/latest/overview/).
+
+| Alert                             | Severity | Fires when                                                                                    |
+| --------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
+| `InternetBoxInternetDown`         | critical | The internet connection has been down for 2 minutes                                           |
+| `InternetBoxLineDropped`          | warning  | The internet line went down in the last hour (`internetbox_wan_line_disconnections_total`)    |
+| `InternetBoxRestarted`            | info     | The router started less than 15 minutes ago                                                   |
+| `InternetBoxMemoryHigh`           | warning  | The router has used over 90 % of its memory for 15 minutes. An Internet Box 4 used about 35 % |
+| `InternetBoxClockNotSynchronized` | warning  | The router's clock hasn't been synchronized for 30 minutes                                    |
+| `InternetBoxSecondDHCPServer`     | warning  | The router has noticed another DHCP server on the home network                                |
+| `InternetBoxLoginFailures`        | warning  | Someone logged in to the router with a wrong password in the last 15 minutes                  |
+| `InternetBoxDynDNSNotUpdated`     | warning  | A DynDNS host name hasn't been up to date for 30 minutes                                      |
+| `InternetBoxPhoneLineDown`        | warning  | A phone line that's on hasn't worked for 10 minutes                                           |
+| `InternetBoxCollectorFailing`     | warning  | One of the exporter's collectors has failed for 5 minutes, so its metrics are out of date     |
+| `InternetBoxExporterDown`         | warning  | Prometheus hasn't reached the exporter for 5 minutes                                          |
+
+- `InternetBoxExporterDown` looks for the scrape job `pyinternetbox`, as in the example config above. If yours has
+  another name, change `job="pyinternetbox"`.
+- While the router restarts or can't be reached, the collectors fail and their metrics keep their last values. Then
+  `InternetBoxCollectorFailing` fires, not `InternetBoxInternetDown`.
+- While the internet is down, notifications that go through the internet, e.g. email, can't get through until it's
+  back.
+- Change the thresholds and durations (`for`) to suit you, or add alerts of your own, e.g. for a device:
+
+  ```yaml
+  - alert: PrinterOffline
+    expr: internetbox_device_active{Name="printer"} == 0
+    for: 30m
+    labels:
+      severity: info
+    annotations:
+      summary: "The printer is offline"
+  ```
+
+- [`prometheus/alerts.test.yml`](https://github.com/oregonpillow/pyinternetbox/blob/master/prometheus/alerts.test.yml)
+  tests the rules. After changing them, run `promtool test rules alerts.test.yml`: promtool comes with Prometheus.
 
 ## Grafana dashboards
 

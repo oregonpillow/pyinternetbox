@@ -6,7 +6,17 @@ It needs the optional `mcp` dependencies: `pip install "pyinternetbox[mcp]"`, or
 
 ![OpenCode answering "what devices are connected to my wifi?" with the ibox MCP server](mcp-example.jpg)
 
-## Setup in OpenCode
+## Setup
+
+Every app starts the server with the same command, `uvx --from "pyinternetbox[mcp]" ibox mcp`, and passes it the router password in the environment variable `IB_PASSWORD`. What differs is where you add it, and how it refers to the password: see your app below. Options for the router, e.g. `-H`, go before `mcp`, and the server's options after it:
+
+```sh
+uvx --from "pyinternetbox[mcp]" ibox -H 192.168.1.1 mcp --allow-writes
+```
+
+Most apps can take the password from the environment they run in, so it isn't written in their settings: e.g. `export IB_PASSWORD='…'` in your shell before you start the app. The first start downloads pyinternetbox, which can take some seconds.
+
+### OpenCode
 
 Add the server to `opencode.json` in a project, or to `~/.config/opencode/opencode.json` for every project:
 
@@ -27,7 +37,114 @@ Add the server to `opencode.json` in a project, or to `~/.config/opencode/openco
 }
 ```
 
-`{env:IB_PASSWORD}` takes the router password from the environment OpenCode runs in. Options for the router, e.g. `-H`, go before `mcp`, and the server's options after it: `["uvx", "--from", "pyinternetbox[mcp]", "ibox", "-H", "192.168.1.1", "mcp", "--allow-writes"]`. `opencode mcp list` checks that the server starts. Other apps that start local MCP servers work the same way: they run `ibox mcp` with `IB_PASSWORD` set.
+`{env:IB_PASSWORD}` takes the password from the environment OpenCode runs in. `opencode mcp list` checks that the server starts. See also [OpenCode's MCP docs](https://opencode.ai/docs/mcp-servers/).
+
+### Claude Code
+
+```sh
+claude mcp add --scope user --env 'IB_PASSWORD=${IB_PASSWORD}' --transport stdio ibox -- uvx --from "pyinternetbox[mcp]" ibox mcp
+```
+
+`--scope user` adds it for all your projects. The single quotes keep `${IB_PASSWORD}` as it's written, so Claude Code saves the reference, not the password, and takes the password from the environment it runs in. `claude mcp list` checks that the server starts, and warns if `IB_PASSWORD` isn't set. See also [Claude Code's MCP docs](https://code.claude.com/docs/en/mcp).
+
+### Claude Desktop
+
+In Claude Desktop's settings, open **Developer** and click **Edit Config**. This opens `claude_desktop_config.json`, in `~/Library/Application Support/Claude/` on macOS and in `%APPDATA%\Claude\` on Windows. Add the server to its `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "ibox": {
+      "command": "/Users/you/.local/bin/uvx",
+      "args": ["--from", "pyinternetbox[mcp]", "ibox", "mcp"],
+      "env": {
+        "IB_PASSWORD": "your router password"
+      }
+    }
+  }
+}
+```
+
+- Claude Desktop doesn't start the server from your shell, so it needs the full path of `uvx`: `which uvx` shows it (`where uvx` on Windows).
+- It doesn't pass your environment variables on either, so the password is written in the file.
+- Quit Claude Desktop completely and open it again to start the server. If its tools don't show up, the server's log is `~/Library/Logs/Claude/mcp-server-ibox.log` on macOS.
+
+See also [Connect to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+### VS Code (GitHub Copilot)
+
+Add the server to `~/.copilot/mcp-config.json` for all your workspaces, or to `.mcp.json` at the root of a workspace. The GitHub Copilot CLI reads the same files.
+
+```json
+{
+  "mcpServers": {
+    "ibox": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "pyinternetbox[mcp]", "ibox", "mcp"],
+      "env": {
+        "IB_PASSWORD": "${IB_PASSWORD}"
+      },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+`${IB_PASSWORD}` takes the password from the environment VS Code runs in. **MCP: List Servers** in the Command Palette shows the server and can start it. VS Code's older `.vscode/mcp.json` has another format: see [VS Code's MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+
+### Codex
+
+Add the server to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.ibox]
+command = "uvx"
+args = ["--from", "pyinternetbox[mcp]", "ibox", "mcp"]
+env_vars = ["IB_PASSWORD"]
+startup_timeout_sec = 60
+```
+
+`env_vars` passes `IB_PASSWORD` on from the environment Codex runs in. `startup_timeout_sec` gives the first start, which downloads pyinternetbox, more than the default 10 seconds. `codex mcp list` shows the server, and `/mcp` in a session shows its tools. See also [Codex's MCP docs](https://developers.openai.com/codex/mcp).
+
+### Gemini CLI
+
+Add the server to `~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "ibox": {
+      "command": "uvx",
+      "args": ["--from", "pyinternetbox[mcp]", "ibox", "mcp"],
+      "env": {
+        "IB_PASSWORD": "${IB_PASSWORD}"
+      }
+    }
+  }
+}
+```
+
+Gemini CLI doesn't pass on environment variables with `PASSWORD` in their name unless they're in `env`, so the server needs this line. `/mcp list` in a session shows the server and its tools: it starts only in folders you trust. See also [Gemini CLI's MCP docs](https://geminicli.com/docs/tools/mcp-server/).
+
+### Hermes Agent
+
+Add the server to `~/.hermes/config.yaml`:
+
+```yaml
+mcp_servers:
+  ibox:
+    command: uvx
+    args: ["--from", "pyinternetbox[mcp]", "ibox", "mcp"]
+    env:
+      IB_PASSWORD: "${IB_PASSWORD}"
+```
+
+And the password to `~/.hermes/.env`, as `IB_PASSWORD=…`. Hermes passes a server only the variables in its `env`, and takes `${IB_PASSWORD}` from `~/.hermes/.env` or the environment it runs in. `hermes mcp test ibox` checks that the server starts and lists its tools, and `/reload mcp` adds them to sessions that are open. See also [Hermes Agent's MCP docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp).
+
+### Other apps
+
+Most other apps take the `mcpServers` JSON of Claude Desktop, each in its own file and with its own way to refer to an environment variable, e.g. `${env:IB_PASSWORD}` in Cursor's `~/.cursor/mcp.json`: see your app's MCP docs. An app started from the Dock or the Start menu may not find `uvx` or see your shell's variables: then give the full path of `uvx`, and write the password in the settings, as for Claude Desktop.
 
 ## What the AI may do
 
@@ -55,7 +172,7 @@ AI apps start an `ibox mcp` process per window or project, which Prometheus can'
 ibox mcp-exporter    # listens on 127.0.0.1:9102; needs no router access
 ```
 
-Then add `"--metrics-url", "http://127.0.0.1:9102"` after `mcp` in the app's command, or `"IB_MCP_METRICS_URL": "http://127.0.0.1:9102"` to its `environment`. Events carry the tool, the library function it called, its outcome and duration, and the app's name, never the arguments or the answer. When the collector isn't running, events are dropped with one warning, and tool calls never wait for it.
+Then add `"--metrics-url", "http://127.0.0.1:9102"` after `mcp` in the app's command, or set `IB_MCP_METRICS_URL` to `http://127.0.0.1:9102` where the app sets `IB_PASSWORD`. Events carry the tool, the library function it called, its outcome and duration, and the app's name, never the arguments or the answer. When the collector isn't running, events are dropped with one warning, and tool calls never wait for it.
 
 ```yaml
 scrape_configs:

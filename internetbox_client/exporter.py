@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -177,14 +178,19 @@ class InternetBoxCollector(Collector):
         """Invoke all registered callbacks, logging (not raising) errors.
 
         After a callback succeeds, samples it did not report this cycle are
-        removed. If a callback fails, its previous samples are kept.
+        removed. If a callback fails, its previous samples are kept, and
+        ``internetbox_exporter_collector_success`` shows it with 0.
         """
         with self._lock:
             self._cycle += 1
         for cb in self._callbacks:
+            name = getattr(cb, "__name__", repr(cb)).removeprefix("collect_")
             self._current_callback = cb
+            start = time.perf_counter()
+            success = False
             try:
                 cb(self)
+                success = True
                 with self._lock:
                     for gauge in self._gauges.values():
                         if gauge.owner is cb:
@@ -193,6 +199,18 @@ class InternetBoxCollector(Collector):
                 logger.exception("Error in collection callback %r — will retry next cycle.", cb.__name__ if hasattr(cb, "__name__") else cb)
             finally:
                 self._current_callback = None
+            self.update_gauge(
+                name="internetbox_exporter_collector_success",
+                value=1 if success else 0,
+                labels={"collector": name},
+                description="Whether the collector's last run worked (1), or failed and its metrics show older values (0)",
+            )
+            self.update_gauge(
+                name="internetbox_exporter_collector_duration_seconds",
+                value=time.perf_counter() - start,
+                labels={"collector": name},
+                description="Seconds the collector's last run took",
+            )
 
     def _run(self) -> None:
         """Background thread: collect immediately, then repeat every interval."""
