@@ -37,6 +37,7 @@ import base64
 import contextlib
 import ipaddress
 import json
+import re
 import socket
 import time
 from urllib.parse import urlsplit
@@ -485,6 +486,11 @@ class TestE2EDHCP:
 
     def test_ipv6_server_status(self, svc):
         assert _payload(svc.ipv6_server_status()) in ("Enabled", "Disabled")
+
+    def test_stats(self, svc):
+        stats = _payload(svc.stats())
+        assert all(isinstance(stats[k], int) for k in ("Discover", "Offer", "Request", "ACK", "NAK", "CorruptPackets", "TxFailure"))
+        assert isinstance(stats["SecondServerDetected"], bool)
 
     def test_guest_static_leases(self, svc):
         assert isinstance(json.loads(svc.static_leases("guest"))["status"], list)
@@ -1506,6 +1512,12 @@ class TestE2EUserManagement:
     def test_user_log(self, svc):
         _ok(svc.user_log())
 
+    def test_login_counters(self, svc):
+        """These tests' own login counts."""
+        counts = _payload(svc.login_counters())
+        assert counts["LoginSuccessCounter"] >= 1
+        assert isinstance(counts["LoginFailureCounter"], int)
+
 
 # ── Voice ─────────────────────────────────────────────────────────────────────
 
@@ -1649,6 +1661,13 @@ class TestE2EWifi:
             pytest.skip("No guest Wi-Fi network")
         for name in guest:
             assert isinstance(json.loads(svc.station_stats(name))["status"], list)
+
+    def test_association_counts(self, svc):
+        """Every access point counts, the guest Wi-Fi's too, also while it's off."""
+        main, guest = svc._access_points()
+        for name in [*main, *guest]:
+            counts = _payload(svc.association_counts(name))
+            assert all(isinstance(counts[k], int) for k in ("Success", "Fail", "FailSecurity", "Disconnect", "FastReconnects")), name
 
     def test_guest_mibs(self, svc):
         _ok(svc.guest_mibs())
@@ -1991,6 +2010,61 @@ class TestE2EWWAN:
 
 
 # ── MCP server ────────────────────────────────────────────────────────────────
+
+
+class TestE2EExporter:
+    """The exporter's collectors, against the router."""
+
+    @pytest.fixture(scope="class")
+    def collector(self, sm):
+        from unittest.mock import patch
+
+        from internetbox_client import InternetBoxClient
+        from internetbox_client.exporter import InternetBoxCollector
+        from internetbox_client.metrics import register_metrics
+
+        with patch("internetbox_client.client.SessionManager", return_value=sm):
+            client = InternetBoxClient()
+        col = InternetBoxCollector(client=client)
+        register_metrics(col, client)
+        return col
+
+    @pytest.fixture(scope="class")
+    def metrics(self, collector):
+        from prometheus_client import CollectorRegistry, generate_latest
+
+        collector._run_callbacks()
+        registry = CollectorRegistry()
+        registry.register(collector)
+        return generate_latest(registry).decode()
+
+    def test_every_collector_works(self, collector):
+        failed = {}
+        for callback in collector._callbacks:
+            try:
+                callback(collector)
+            except Exception as error:  # noqa: BLE001
+                failed[callback.__name__] = repr(error)
+        assert not failed
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "internetbox_device_active",
+            "internetbox_devices_connected",
+            "internetbox_uptime_seconds",
+            "internetbox_memory_total_bytes",
+            "internetbox_wan_connected",
+            "internetbox_wan_rx_packets_total",
+            "internetbox_wifi_tx_errors_total",
+            "internetbox_wifi_association_successes_total",
+            "internetbox_dhcp_messages_received_total",
+            "internetbox_dhcp_second_server_detected",
+            "internetbox_login_successes_total",
+        ],
+    )
+    def test_metric(self, metrics, name):
+        assert re.search(rf"^{name}[{{ ]", metrics, re.MULTILINE)
 
 
 class TestE2EMCP:

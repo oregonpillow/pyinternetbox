@@ -140,7 +140,8 @@ class Devices(APIClient):
         return self.post("/ws", data)
 
     def memory_status(self) -> str:
-        """Device memory status."""
+        """Get the router's memory (RAM) in KiB: Total, Free, and Buffered and Cached, which Linux uses for buffers and
+        cached files and frees when needed. Total is 1001700, about 1 GB, on an Internet Box 4."""
         data = {"parameters": {}}
         return self.post("/sysbus/DeviceInfo/MemoryStatus:get", data)
 

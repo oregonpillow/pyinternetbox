@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import operator
 from unittest.mock import MagicMock
 
 import pytest
@@ -203,3 +204,307 @@ class TestGuestWifiMetrics:
         response = requests.Response()
         response.status_code = 500
         assert "internetbox_wifi_guest_turns_off_in_seconds" not in self._collect(True, requests.HTTPError(response=response))
+
+
+def _client() -> MagicMock:
+    client = MagicMock()
+    client.devices.get.return_value = json.dumps({"status": []})
+    return client
+
+
+def _collector(client: MagicMock, *names: str) -> InternetBoxCollector:
+    """A collector with only the named callbacks of register_metrics."""
+    col = InternetBoxCollector(client=client)
+    register_metrics(col, client)
+    col._callbacks = [cb for cb in col._callbacks if cb.__name__ in names]
+    assert len(col._callbacks) == len(names)
+    return col
+
+
+def _samples(col: InternetBoxCollector) -> dict[str, float]:
+    """The samples by name and labels, e.g. {'internetbox_devices_connected{interface="wl0"}': 2.0}."""
+    lines = [line.rsplit(" ", 1) for line in _metrics_text(col).splitlines() if line and not line.startswith("#")]
+    return {sample: float(value) for sample, value in lines}
+
+
+def _device(key: str, name: str, tags: str, active: bool, interface: str = "", **fields: object) -> dict:
+    return {"Key": key, "Name": name, "Tags": tags, "Active": active, "InterfaceName": interface, **fields}
+
+
+class TestDeviceMetrics:
+    # Shapes of the devices.get() entries on an Internet Box 4: home network devices, and the router's interfaces and
+    # phone accounts, which the list also has.
+    DEVICES = [
+        _device("AA:AA:AA:AA:AA:01", "laptop", "lan edev mac physical eth ipv4 ipv6 events", True, "ETH4"),
+        _device(
+            "AA:AA:AA:AA:AA:02",
+            "phone",
+            "lan edev mac physical wifi ipv4 ipv6 events",
+            True,
+            "wl0",
+            SignalStrength=-54,
+            LastDataDownlinkRate=1134230,
+            LastDataUplinkRate=1080880,
+            OperatingFrequencyBand="5GHz",
+            OperatingStandard="ax",
+        ),
+        _device("AA:AA:AA:AA:AA:03", "tablet", "lan edev mac physical wifi", False, "wl0"),
+        _device("AA:AA:AA:AA:AA:04", "old", "lan edev mac physical", False),
+        _device("AA:AA:AA:AA:AA:05", "guest-phone", "lan edev mac physical wifi", False, "wlguest2"),
+        _device("ETH0", "ETH0", "eth interface lan self", True),
+        _device("Account1", "Account1", "voice", False),
+    ]
+
+    def _collect(self) -> dict[str, float]:
+        client = _client()
+        client.devices.get.return_value = json.dumps({"status": self.DEVICES})
+        col = _collector(client, "collect_devices")
+        col._run_callbacks()
+        return _samples(col)
+
+    def test_active(self) -> None:
+        active = {k: v for k, v in self._collect().items() if k.startswith("internetbox_device_active{")}
+        assert active == {
+            'internetbox_device_active{Key="AA:AA:AA:AA:AA:01",Name="laptop"}': 1.0,
+            'internetbox_device_active{Key="AA:AA:AA:AA:AA:02",Name="phone"}': 1.0,
+            'internetbox_device_active{Key="AA:AA:AA:AA:AA:03",Name="tablet"}': 0.0,
+            'internetbox_device_active{Key="AA:AA:AA:AA:AA:04",Name="old"}': 0.0,
+            'internetbox_device_active{Key="AA:AA:AA:AA:AA:05",Name="guest-phone"}': 0.0,
+        }
+
+    def test_connected_per_interface(self) -> None:
+        """Interfaces only devices that left last used show 0. Devices without an interface aren't counted."""
+        connected = {k: v for k, v in self._collect().items() if k.startswith("internetbox_devices_connected")}
+        assert connected == {
+            'internetbox_devices_connected{interface="ETH4"}': 1.0,
+            'internetbox_devices_connected{interface="wl0"}': 1.0,
+            'internetbox_devices_connected{interface="wlguest2"}': 0.0,
+        }
+
+    def test_wifi_link_rates(self) -> None:
+        samples = self._collect()
+        labels = 'Key="AA:AA:AA:AA:AA:02",Name="phone",band="5GHz",standard="ax"'
+        assert samples[f"internetbox_device_wifi_downlink_rate_kbps{{{labels}}}"] == 1134230
+        assert samples[f"internetbox_device_wifi_uplink_rate_kbps{{{labels}}}"] == 1080880
+        assert sum(1 for k in samples if k.startswith("internetbox_device_wifi_downlink_rate_kbps")) == 1
+
+
+def test_uptime() -> None:
+    client = _client()
+    client.devices.info.return_value = json.dumps({"status": {"Manufacturer": "Arcadyan", "UpTime": 220096, "NumberOfReboots": 1}})
+    col = _collector(client, "collect_uptime")
+    col._run_callbacks()
+    assert _samples(col)["internetbox_uptime_seconds"] == 220096
+
+
+def test_memory_in_bytes() -> None:
+    """The router counts in KiB."""
+    client = _client()
+    # Shape of DeviceInfo/MemoryStatus:get on an Internet Box 4.
+    client.devices.memory_status.return_value = json.dumps(
+        {"status": {"Total": 1001700, "Free": 498224, "Buffered": 39288, "Cached": 114264}}
+    )
+    col = _collector(client, "collect_memory")
+    col._run_callbacks()
+    assert _samples(col) == {
+        "internetbox_memory_total_bytes": 1001700 * 1024,
+        "internetbox_memory_free_bytes": 498224 * 1024,
+        "internetbox_memory_buffered_bytes": 39288 * 1024,
+        "internetbox_memory_cached_bytes": 114264 * 1024,
+    }
+
+
+# Shape of NMC:getWANStatus's data with details on an Internet Box 4.
+_WAN = {"LinkType": "gpon", "LinkState": "up", "Protocol": "dhcp", "ConnectionState": "Bound", "IPAddress": "203.0.113.7"}
+
+
+class TestWanConnected:
+    @pytest.mark.parametrize(
+        "changes,connected",
+        [
+            ({}, 1),
+            ({"ConnectionState": "Renewing"}, 1),  # a DHCP lease being renewed, like the web UI
+            ({"ConnectionState": "Renewing", "Protocol": "ppp"}, 0),
+            ({"ConnectionState": "Connected", "Protocol": "ppp"}, 1),
+            ({"ConnectionState": "Idle"}, 0),
+            ({"LinkState": "down"}, 0),
+            ({"IPAddress": "0.0.0.0"}, 0),
+        ],
+    )
+    def test_like_the_web_ui(self, changes: dict, connected: int) -> None:
+        client = _client()
+        client.nmc.wan_status.return_value = json.dumps({"status": True, "data": {**_WAN, **changes}})
+        col = _collector(client, "collect_wan_status")
+        col._run_callbacks()
+        protocol = changes.get("Protocol", "dhcp")
+        assert _samples(col) == {f'internetbox_wan_connected{{link_type="gpon",protocol="{protocol}"}}': connected}
+        client.nmc.wan_status.assert_called_once_with(details=True)
+
+
+# Shape of NeMo/Intf/<interface>:getNetDevStats on an Internet Box 4, shortened.
+_NETDEV = {
+    "RxPackets": 260208340,
+    "TxPackets": 264612442,
+    "RxBytes": 283722747646,
+    "TxBytes": 254988572383,
+    "RxErrors": 0,
+    "TxErrors": 1184,
+    "RxDropped": 2,
+    "TxDropped": 9,
+    "Multicast": 14663,
+    "RxCrcErrors": 0,
+}
+
+
+def test_wan_packet_counters() -> None:
+    client = _client()
+    client.sysbus.net_dev_stats.return_value = json.dumps({"status": _NETDEV})
+    col = _collector(client, "collect_wan_traffic")
+    col._run_callbacks()
+    text = _metrics_text(col)
+    assert "# TYPE internetbox_wan_rx_dropped_total counter" in text
+    samples = {k.split("{")[0]: v for k, v in _samples(col).items()}
+    assert samples == {
+        "internetbox_wan_rx_bytes_total": 283722747646,
+        "internetbox_wan_tx_bytes_total": 254988572383,
+        "internetbox_wan_rx_packets_total": 260208340,
+        "internetbox_wan_tx_packets_total": 264612442,
+        "internetbox_wan_rx_errors_total": 0,
+        "internetbox_wan_tx_errors_total": 1184,
+        "internetbox_wan_rx_dropped_total": 2,
+        "internetbox_wan_tx_dropped_total": 9,
+    }
+
+
+def test_wifi_packet_counters() -> None:
+    client = _client()
+    client.wifi.radio.side_effect = lambda id: json.dumps({"status": {"OperatingFrequencyBand": ["5GHz", "2.4GHz"][id]}})
+    client.sysbus.net_dev_stats.return_value = json.dumps({"status": _NETDEV})
+    col = _collector(client, "collect_wifi_traffic")
+    col._run_callbacks()
+    samples = _samples(col)
+    assert samples['internetbox_wifi_tx_errors_total{band="2.4GHz",interface="wl1",radio_id="1"}'] == 1184
+    assert samples['internetbox_wifi_rx_dropped_total{band="5GHz",interface="wl0",radio_id="0"}'] == 2
+
+
+class TestWifiAccessPointMetrics:
+    @staticmethod
+    def _client() -> MagicMock:
+        client = _client()
+        # wifi._access_points() on an Internet Box 4: the Wi-Fi's and the guest Wi-Fi's access points, shortened.
+        client.wifi._access_points.return_value = ({"wl0": {"Band": "5GHz"}, "wl1": {"Band": "2.4GHz"}}, {"wlguest2": {"Band": "2.4GHz"}})
+        client.sysbus.net_dev_stats.side_effect = lambda name: json.dumps({"status": {**_NETDEV, "RxBytes": len(name)}})
+        # Shape of NeMo/Intf/<access point>/AssociationCount:get on an Internet Box 4.
+        counts = {"Success": 23, "Fail": 19, "FailSecurity": 0, "Disconnect": 22, "FastReconnects": 7, "ResetCounters": False}
+        client.wifi.association_counts.side_effect = lambda name: json.dumps({"status": counts})
+        return client
+
+    def test_guest_traffic(self) -> None:
+        col = _collector(self._client(), "collect_wifi_guest_traffic")
+        col._run_callbacks()
+        samples = _samples(col)
+        assert samples['internetbox_wifi_guest_rx_bytes_total{band="2.4GHz",interface="wlguest2"}'] == len("wlguest2")
+        assert samples['internetbox_wifi_guest_tx_errors_total{band="2.4GHz",interface="wlguest2"}'] == 1184
+        assert not any('interface="wl0"' in k or 'interface="wl1"' in k for k in samples)
+
+    def test_associations_of_every_access_point(self) -> None:
+        col = _collector(self._client(), "collect_wifi_associations")
+        col._run_callbacks()
+        samples = _samples(col)
+        for name, band in (("wl0", "5GHz"), ("wl1", "2.4GHz"), ("wlguest2", "2.4GHz")):
+            labels = f'{{band="{band}",interface="{name}"}}'
+            assert samples[f"internetbox_wifi_association_successes_total{labels}"] == 23
+            assert samples[f"internetbox_wifi_association_failures_total{labels}"] == 19
+            assert samples[f"internetbox_wifi_association_security_failures_total{labels}"] == 0
+            assert samples[f"internetbox_wifi_disconnections_total{labels}"] == 22
+            assert samples[f"internetbox_wifi_fast_reconnections_total{labels}"] == 7
+        assert "ResetCounters" not in _metrics_text(col)
+
+    def test_access_points_found_once(self) -> None:
+        client = self._client()
+        col = _collector(client, "collect_wifi_guest_traffic", "collect_wifi_associations")
+        col._run_callbacks()
+        col._run_callbacks()
+        client.wifi._access_points.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "collector,call", [("collect_wifi_guest_traffic", "sysbus.net_dev_stats"), ("collect_wifi_associations", "wifi.association_counts")]
+    )
+    def test_access_points_found_again_after_an_error(self, collector: str, call: str) -> None:
+        """e.g. after the router's access points changed."""
+        client = self._client()
+        col = _collector(client, collector)
+        col._run_callbacks()
+        operator.attrgetter(call)(client).side_effect = requests.HTTPError("404 Client Error")
+        col._run_callbacks()
+        assert client.wifi._access_points.call_count == 1
+        col._run_callbacks()
+        assert client.wifi._access_points.call_count == 2
+
+
+# Shape of DHCPv4/Server/Stats:get on an Internet Box 4.
+_DHCP_STATS = {
+    "State": "Running",
+    "CorruptPackets": 1,
+    "Discover": 38,
+    "Request": 110,
+    "Decline": 3,
+    "Release": 2,
+    "Inform": 4,
+    "BOOTP": 0,
+    "OtherMessageTypes": 0,
+    "Offer": 35,
+    "ACK": 110,
+    "NAK": 5,
+    "ForceRenew": 0,
+    "TxFailure": 6,
+    "RelayOptionDropped": 0,
+    "SecondServerDetected": False,
+    "DoraCyclesAverageDuration_short_ms": 0,
+    "DoraCyclesAverageDuration_normal_ms": 57,
+}
+
+
+class TestDhcpMetrics:
+    @staticmethod
+    def _collect(stats: dict) -> InternetBoxCollector:
+        client = _client()
+        client.dhcp.stats.return_value = json.dumps({"status": stats})
+        col = _collector(client, "collect_dhcp")
+        col._run_callbacks()
+        return col
+
+    def test_messages(self) -> None:
+        samples = _samples(self._collect(_DHCP_STATS))
+        received = {"discover": 38, "request": 110, "decline": 3, "release": 2, "inform": 4}
+        sent = {"offer": 35, "ack": 110, "nak": 5}
+        assert {k: v for k, v in samples.items() if "_received_" in k} == {
+            f'internetbox_dhcp_messages_received_total{{type="{kind}"}}': count for kind, count in received.items()
+        }
+        assert {k: v for k, v in samples.items() if "_sent_" in k} == {
+            f'internetbox_dhcp_messages_sent_total{{type="{kind}"}}': count for kind, count in sent.items()
+        }
+        assert samples["internetbox_dhcp_corrupt_packets_total"] == 1
+        assert samples["internetbox_dhcp_send_failures_total"] == 6
+
+    @pytest.mark.parametrize("detected", [False, True])
+    def test_second_server(self, detected: bool) -> None:
+        samples = _samples(self._collect({**_DHCP_STATS, "SecondServerDetected": detected}))
+        assert samples["internetbox_dhcp_second_server_detected"] == int(detected)
+
+    def test_other_counts_not_exported(self) -> None:
+        names = " ".join(_samples(self._collect(_DHCP_STATS))).lower()
+        for name in ("bootp", "forcerenew", "relay", "dora", "other", "state"):
+            assert name not in names
+
+
+def test_logins_are_counters() -> None:
+    client = _client()
+    # Shape of UserManagement:getLoginCounters on an Internet Box 4.
+    client.user_management.login_counters.return_value = json.dumps(
+        {"status": {"LoginSuccessCounter": 146, "LoginFailureCounter": 1, "AdminWebuiSuccessCounter": 0}}
+    )
+    col = _collector(client, "collect_logins")
+    col._run_callbacks()
+    assert "# TYPE internetbox_login_failures_total counter" in _metrics_text(col)
+    assert _samples(col) == {"internetbox_login_successes_total": 146, "internetbox_login_failures_total": 1}

@@ -581,6 +581,7 @@ class TestDHCP:
             ("static_leases", "/sysbus/DHCPv4/Server/Pool/default:getStaticLeases"),
             ("leases", "/sysbus/DHCPv4/Server/Pool/default:getLeases"),
             ("server_pool", "/sysbus/DHCPv4/Server:getDHCPServerPool"),
+            ("stats", "/sysbus/DHCPv4/Server/Stats:get"),
             ("ipv6_prefix_information", "/sysbus/DHCPv6/Server:getPrefixInformation"),
             ("ipv6_server_status", "/sysbus/DHCPv6/Server:getDHCPv6ServerStatus"),
         ],
@@ -2012,6 +2013,7 @@ class TestStaticRoutes:
         (Scheduler, "complete_schedules", "/sysbus/Scheduler:getCompleteSchedules"),
         (Temperature, "sensor", "/sysbus/Temperature/Sensor:get"),
         (UserManagement, "user_log", "/sysbus/UserManagement:getUserLog"),
+        (UserManagement, "login_counters", "/sysbus/UserManagement:getLoginCounters"),
         (VPN, "status", "/sysbus/VPN:get"),
         (VPN, "servers_config", "/sysbus/VPN:getServersConfig"),
         (WebUI, "status", "/sysbus/WebuiupgradeService:get"),
@@ -2543,11 +2545,18 @@ class TestWifi:
         svc.station_stats(id=id)
         assert mock_session_manager.post.call_args[0][0] == f"/sysbus/NeMo/Intf/{name}:getStationStats"
 
+    @pytest.mark.parametrize("id,name", [(0, "wl0"), ("1", "wl1"), ("wlguest2", "wlguest2")])
+    def test_association_counts(self, mock_session_manager: MagicMock, id: int | str, name: str) -> None:
+        svc = _make_resource(Wifi, mock_session_manager)
+        svc.association_counts(id=id)
+        assert mock_session_manager.post.call_args[0][:2] == (f"/sysbus/NeMo/Intf/{name}/AssociationCount:get", {"parameters": {}})
+
+    @pytest.mark.parametrize("method", ["station_stats", "association_counts"])
     @pytest.mark.parametrize("id", ["", "wl0/../x", "wl0:getMIBs", -1])
-    def test_station_stats_refuses_other_names(self, mock_session_manager: MagicMock, id: int | str) -> None:
+    def test_access_point_refuses_other_names(self, mock_session_manager: MagicMock, method: str, id: int | str) -> None:
         svc = _make_resource(Wifi, mock_session_manager)
         with pytest.raises(ValueError, match="An access point is a number or a name"):
-            svc.station_stats(id=id)
+            getattr(svc, method)(id=id)
         mock_session_manager.post.assert_not_called()
 
     def test_set_enabled_keeps_configuration_mode(self, mock_session_manager: MagicMock) -> None:

@@ -53,6 +53,14 @@ def _radio_name(mibs: dict, access_point: str) -> str | None:
     return next(iter(((mibs.get("base") or {}).get(access_point) or {}).get("LLIntf") or {}), None)
 
 
+def _access_point(id: int | str) -> str:
+    """An access point's name, e.g. "wl0", from its number or name."""
+    name = f"wl{id}" if isinstance(id, int) or id.isdigit() else id
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise ValueError(f'An access point is a number or a name such as "wlguest2", got {id!r}')
+    return name
+
+
 def _network_summary(network: str, access_point: dict) -> dict:
     security = access_point.get("Security") or {}
     return {
@@ -638,11 +646,28 @@ class Wifi(APIClient):
             str: response content
 
         """
-        name = f"wl{id}" if isinstance(id, int) or id.isdigit() else id
-        if not re.fullmatch(r"[A-Za-z0-9_]+", name):
-            raise ValueError(f'An access point is a number or a name such as "wlguest2", got {id!r}')
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/{name}:getStationStats", data)
+        return self.post(f"/sysbus/NeMo/Intf/{_access_point(id)}:getStationStats", data)
+
+    def association_counts(self, id: int | str) -> str:
+        """Count how often devices joined and left an access point.
+
+        Success and Fail count the devices' attempts to join that worked and failed, and Disconnect the devices that
+        left. By their names, FailSecurity counts attempts that failed the security check, e.g. with a wrong password,
+        and FastReconnects devices that came back soon after leaving. FailSecurity stayed at 0 while Fail grew, and a
+        guest Wi-Fi's access point answers too, also while the guest Wi-Fi is off (seen on an Internet Box 4).
+
+        Args:
+            id (int | str): access point number, as in its name "wl{id}", or its whole name, e.g. "wlguest2" for a
+                guest Wi-Fi: see station_stats().
+
+        Returns:
+            str: response content, e.g. {"status": {"Success": 23, "Fail": 4, "FailSecurity": 0, "Disconnect": 22,
+                "FastReconnects": 4, "ResetCounters": false}}
+
+        """
+        data = {"parameters": {}}
+        return self.post(f"/sysbus/NeMo/Intf/{_access_point(id)}/AssociationCount:get", data)
 
     def guest_mibs(self) -> str:
         """Get guest network MIBs"""

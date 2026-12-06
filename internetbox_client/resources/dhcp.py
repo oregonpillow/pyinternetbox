@@ -131,6 +131,24 @@ class DHCP(APIClient):
         data = {"parameters": {}}
         return self.post("/sysbus/DHCPv4/Server:getDHCPServerPool", data)
 
+    def stats(self) -> str:
+        """Count the DHCP messages the router has handled since it last started.
+
+        Devices ask for an address with Discover and Request, and the router offers one (Offer) and confirms it (ACK)
+        or refuses it (NAK). Release counts addresses devices gave back, Decline addresses they found in use, Inform
+        devices asking for their settings only. CorruptPackets counts messages the router couldn't read, TxFailure
+        answers it couldn't send. SecondServerDetected says whether the router has noticed another DHCP server on the
+        home network, e.g. a second router, which gives out addresses of its own. DoraCyclesAverageDuration_normal_ms
+        and _short_ms are the average time devices took to get an address, in milliseconds.
+
+        Returns:
+            str: response content, e.g. {"status": {"State": "Running", "Discover": 38, "Offer": 35, "Request": 110,
+                "ACK": 110, "NAK": 0, "SecondServerDetected": false, ...}}
+
+        """
+        data = {"parameters": {}}
+        return self.post("/sysbus/DHCPv4/Server/Stats:get", data)
+
     def ipv6_prefix_information(self) -> str:
         """Get DHCPv6 prefix information"""
         data = {"parameters": {"pool": "lan"}}

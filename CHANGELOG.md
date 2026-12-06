@@ -4,6 +4,23 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
+The exporter shows much more: which devices are online, whether the internet connection is up, the router's uptime and memory, packet errors, the guest Wi-Fi's traffic, and how often devices join the Wi-Fi, ask for an address or log in to the router. The library and `ibox` can read those last counts too. See [Exporter](https://oregonpillow.github.io/pyinternetbox/exporter/) for what each metric shows, with example queries.
+
+### Added
+
+- **Exporter**: whether each device on the home network is connected (`internetbox_device_active`), how many devices are connected through each Ethernet port and Wi-Fi access point (`internetbox_devices_connected`), and the speed of each Wi-Fi device's link, with its band and Wi-Fi standard (`internetbox_device_wifi_downlink_rate_kbps`, `internetbox_device_wifi_uplink_rate_kbps`).
+- **Exporter**: whether the internet connection is up, as the web interface shows it (`internetbox_wan_connected`), the time since the router started (`internetbox_uptime_seconds`) and its memory (`internetbox_memory_total_bytes`, `_free_bytes`, `_buffered_bytes`, `_cached_bytes`).
+- **Exporter**: the packets the internet connection and the Wi-Fi sent and received, and those with errors or dropped, e.g. `internetbox_wan_rx_packets_total` or `internetbox_wifi_tx_errors_total`. The guest Wi-Fi's traffic has metrics of its own, with the same packet counts: `internetbox_wifi_guest_rx_bytes_total`, `internetbox_wifi_guest_tx_bytes_total` and the like.
+- **Wi-Fi joins**: how often devices joined and left an access point, the guest Wi-Fi's included, and how often joining failed (`wifi.association_counts()`, `ibox wifi association-counts`). In the exporter: `internetbox_wifi_association_successes_total`, `_failures_total`, `_security_failures_total`, `internetbox_wifi_disconnections_total` and `internetbox_wifi_fast_reconnections_total`.
+- **DHCP server counts**: the DHCP messages the router received and sent since it started, by type, the ones it couldn't read or send, and whether it has noticed another DHCP server on the home network, e.g. a second router (`dhcp.stats()`, `ibox dhcp stats`). In the exporter: `internetbox_dhcp_messages_received_total`, `internetbox_dhcp_messages_sent_total`, `internetbox_dhcp_corrupt_packets_total`, `internetbox_dhcp_send_failures_total` and `internetbox_dhcp_second_server_detected`.
+- **Login counts**: the logins to the router that worked, the exporter's own included, and those with a wrong password (`user_management.login_counters()`, `ibox user-management login-counters`). In the exporter: `internetbox_login_successes_total` and `internetbox_login_failures_total`.
+
+### Fixed
+
+- **Documentation**: the exporter's `internetbox_wifi_rx_bytes_total` and `internetbox_wifi_tx_bytes_total` don't count the guest Wi-Fi's traffic, which goes through an access point of its own, e.g. `wlguest2`. Also the unit of `devices.memory_status()`: KiB.
+
 ## [0.5.0] - 2026-12-05
 
 Requests sent at the same time, e.g. two MCP tool calls, no longer fail after the router has ended the session. See which addresses the router's DHCP server has given out, and in the exporter, whether the guest Wi-Fi is on and when it turns itself off. The MCP server shows the guest Wi-Fi's time left correctly, and leaves the neighbours' device details out of Wi-Fi scans.
@@ -156,7 +173,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/oregonpillow/pyinternetbox/compare/v0.3.1...v0.3.2

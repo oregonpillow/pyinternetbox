@@ -47,6 +47,16 @@ Each of these changes the internet connection or the home network for every devi
 
 The last three aren't in the web interface. [LiveboxMonitor](https://github.com/p-dor/LiveboxMonitor), a client for the French Livebox, which runs similar software, uses them or their objects.
 
+Reads that aren't in the web interface either, which the exporter could use. What they count is known from their names and answers only:
+
+- The clock's sync with its time servers (`Status` "Synchronized") → `Time:get`
+- Fiber line drops → `NMC.Debug.L1Disconnection:get` (`Count`, `LastOccurrence`)
+- The network processor's health monitor → `NMC.BCMRunner.HealthMonitor:get` (`FailureCount`, `RebootCount`)
+- The devices far from a Wi-Fi access point → `NeMo.Intf.{id}:getFarAssociatedDevicesCount`
+- Samples of each Wi-Fi device's signal, throughput and link speed → `SSW.FeatureConfig.LongStats:getLongHistoryStats`
+- The internet connection's type, e.g. `GPON_DHCP` → `NetMaster:getWANMode`
+- The phone book's contacts and its limit (500) → `Phonebook:getNumberOfContacts`, `getMaxNumberOfContacts`
+
 ## Left out on purpose
 
 - 🚫 Factory reset → `NMC:reset`
@@ -59,6 +69,7 @@ The last three aren't in the web interface. [LiveboxMonitor](https://github.com/
 
 - The internet connection's VLAN ID: there's no `VLANID` below the `data` interface, its `vlan` MIB is empty, and `admin` gets "Permission denied" for the VLAN interface itself (`NeMo.Intf.gvlan_data`).
 - 🌐 The connection tracking log and the list of open connections (the web interface's "Save log file"): `Conntrack:openQuery`, `closeQuery` and `Conntrack.Query:get` need the `superadmin` user, and `admin` gets "Permission denied".
+- Remote access, by its name → `NMC:getRemoteAccess`: `admin` gets "Permission denied".
 - Downloading or deleting the support log file, and clearing a device's hourly traffic snapshots: see `debug.save_log_file()` and `devices.clear_traffic_history()`.
 - Functions the internetbox4 doesn't have, though LiveboxMonitor or the web interface uses them on other models:
   - restoring settings from Swisscom and automatic backups → `NMC.NetworkConfig:launchNetworkRestore`, `enableNetworkBR`

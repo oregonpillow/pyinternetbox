@@ -47,6 +47,7 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     @collector.register_collector
     def collect_devices(col: InternetBoxCollector) -> None:
         data = json.loads(client.devices.get())
+        connected: dict[str, int] = {}
         for device in data.get("status", []):
             if device["Name"] == "internetbox":
                 ibox_labels = {
@@ -103,6 +104,20 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             if "DiscoveredDeviceType" in device:
                 labels.update({"DiscoveredDeviceType": device["DiscoveredDeviceType"]})
 
+            # The list also has the router's interfaces, phone accounts and USB ports. devices.summary() leaves them out too.
+            tags = str(device.get("Tags", "")).split()
+            if "lan" in tags and "self" not in tags:
+                active = 1 if device.get("Active") else 0
+                col.update_gauge(
+                    name="internetbox_device_active",
+                    value=active,
+                    labels=labels,
+                    description="Device connected to the home network (1) or not (0)",
+                )
+                # Devices that left keep the interface they last used, or none.
+                if device.get("InterfaceName"):
+                    connected[device["InterfaceName"]] = connected.get(device["InterfaceName"], 0) + active
+
             # only wireless devices have these fields
             if "SignalStrength" in device:
                 col.update_gauge(
@@ -117,6 +132,20 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
                     value=device["SignalNoiseRatio"],
                     labels=labels,
                     description="Signal-to-noise ratio of connected device in dB",
+                )
+            if "LastDataDownlinkRate" in device:
+                wifi_labels = {**labels, "band": device.get("OperatingFrequencyBand", ""), "standard": device.get("OperatingStandard", "")}
+                col.update_gauge(
+                    name="internetbox_device_wifi_downlink_rate_kbps",
+                    value=device["LastDataDownlinkRate"],
+                    labels=wifi_labels,
+                    description="Speed of the Wi-Fi link from the router to the device when the router last sent it data, in kbps",
+                )
+                col.update_gauge(
+                    name="internetbox_device_wifi_uplink_rate_kbps",
+                    value=device.get("LastDataUplinkRate", 0),
+                    labels=wifi_labels,
+                    description="Speed of the Wi-Fi link from the device to the router when the device last sent data, in kbps",
                 )
 
             for bandwidth_type in device.get("Bandwidth", {}):
@@ -167,6 +196,14 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
                     labels={**labels, "Type": user_agent["Type"]},
                     description="Number of connections from device with this user agent string and type",
                 )
+
+        for interface, count in connected.items():
+            col.update_gauge(
+                name="internetbox_devices_connected",
+                value=count,
+                labels={"interface": interface},
+                description="Devices connected to the home network through this interface, e.g. ETH4 or wl0",
+            )
 
     # ── Temperature sensors ──────────────────────────────────────────
     @collector.register_collector
@@ -296,6 +333,48 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
                 if key in counts:
                     col.update_counter(name=f"internetbox_{key}", value=counts[key], labels={"server": server}, description=description)
 
+    # ── DHCP server (cumulative counters since the router booted) ─────
+    @collector.register_collector
+    def collect_dhcp(col: InternetBoxCollector) -> None:
+        stats = json.loads(client.dhcp.stats()).get("status", {})
+        for field in ("Discover", "Request", "Decline", "Release", "Inform"):
+            if field in stats:
+                col.update_counter(
+                    name="internetbox_dhcp_messages_received",
+                    value=stats[field],
+                    labels={"type": field.lower()},
+                    description="DHCP messages of this type the Internet Box received from devices since it last booted",
+                )
+        for field in ("Offer", "ACK", "NAK"):
+            if field in stats:
+                col.update_counter(
+                    name="internetbox_dhcp_messages_sent",
+                    value=stats[field],
+                    labels={"type": field.lower()},
+                    description="DHCP answers of this type the Internet Box sent to devices since it last booted",
+                )
+        if "CorruptPackets" in stats:
+            col.update_counter(
+                name="internetbox_dhcp_corrupt_packets",
+                value=stats["CorruptPackets"],
+                labels=None,
+                description="DHCP messages the Internet Box couldn't read since it last booted",
+            )
+        if "TxFailure" in stats:
+            col.update_counter(
+                name="internetbox_dhcp_send_failures",
+                value=stats["TxFailure"],
+                labels=None,
+                description="DHCP answers the Internet Box couldn't send since it last booted",
+            )
+        if "SecondServerDetected" in stats:
+            col.update_gauge(
+                name="internetbox_dhcp_second_server_detected",
+                value=1 if stats["SecondServerDetected"] else 0,
+                labels=None,
+                description="Another DHCP server noticed on the home network (1) or not (0)",
+            )
+
     # ── Crash Reports ───────────────────────────────────────────
     @collector.register_collector
     def collect_crash_reports(col: InternetBoxCollector) -> None:
@@ -307,6 +386,25 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             description="Number of crash reports collected by the Internet Box",
         )
 
+    # ── Logins ───────────────────────────────────────────
+    @collector.register_collector
+    def collect_logins(col: InternetBoxCollector) -> None:
+        counts = json.loads(client.user_management.login_counters()).get("status", {})
+        if "LoginSuccessCounter" in counts:
+            col.update_counter(
+                name="internetbox_login_successes",
+                value=counts["LoginSuccessCounter"],
+                labels=None,
+                description="Logins to the Internet Box, the exporter's own included",
+            )
+        if "LoginFailureCounter" in counts:
+            col.update_counter(
+                name="internetbox_login_failures",
+                value=counts["LoginFailureCounter"],
+                labels=None,
+                description="Logins to the Internet Box with a wrong password",
+            )
+
     # ── Boots ───────────────────────────────────────────
     @collector.register_collector
     def collect_boots(col: InternetBoxCollector) -> None:
@@ -317,6 +415,32 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             labels=None,
             description="Times the Internet Box has started, e.g. after a restart, a firmware upgrade or a power cut",
         )
+
+    @collector.register_collector
+    def collect_uptime(col: InternetBoxCollector) -> None:
+        data = json.loads(client.devices.info())
+        col.update_gauge(
+            name="internetbox_uptime_seconds",
+            value=data["status"]["UpTime"],
+            labels=None,
+            description="Seconds since the Internet Box started",
+        )
+
+    # ── Memory ───────────────────────────────────────────
+    memory = {
+        "Total": ("internetbox_memory_total_bytes", "Memory (RAM) of the Internet Box, in bytes"),
+        "Free": ("internetbox_memory_free_bytes", "Memory the Internet Box doesn't use, in bytes"),
+        "Buffered": ("internetbox_memory_buffered_bytes", "Memory the Internet Box uses for buffers and frees when needed, in bytes"),
+        "Cached": ("internetbox_memory_cached_bytes", "Memory the Internet Box uses to cache files and frees when needed, in bytes"),
+    }
+
+    @collector.register_collector
+    def collect_memory(col: InternetBoxCollector) -> None:
+        status = json.loads(client.devices.memory_status()).get("status", {})
+        for field, (name, description) in memory.items():
+            if field in status:
+                # The router counts in KiB.
+                col.update_gauge(name=name, value=status[field] * 1024, labels=None, description=description)
 
     # ── Port Forwarding Rules ───────────────────────────────────────────
     @collector.register_collector
@@ -491,6 +615,21 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
         )
 
     # ── WAN traffic (cumulative counters for all internet traffic) ──────
+    # Besides the bytes, getNetDevStats counts the packets, and those lost to errors or dropped.
+    packet_counts = {
+        "RxPackets": ("rx_packets", "Packets received"),
+        "TxPackets": ("tx_packets", "Packets sent"),
+        "RxErrors": ("rx_errors", "Packets received with errors"),
+        "TxErrors": ("tx_errors", "Packets that failed to send"),
+        "RxDropped": ("rx_dropped", "Received packets dropped"),
+        "TxDropped": ("tx_dropped", "Packets dropped instead of sent"),
+    }
+
+    def update_packet_counters(col: InternetBoxCollector, prefix: str, stats: dict, labels: dict[str, str], where: str) -> None:
+        for field, (suffix, what) in packet_counts.items():
+            if field in stats:
+                col.update_counter(name=f"{prefix}_{suffix}", value=stats[field], labels=labels, description=f"{what} {where}")
+
     @collector.register_collector
     def collect_wan_traffic(col: InternetBoxCollector) -> None:
         data = json.loads(client.sysbus.net_dev_stats("veip0"))
@@ -509,6 +648,18 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             value=stats["TxBytes"],
             labels=labels,
             description="Total bytes sent to the internet (uploaded) since the Internet Box last booted",
+        )
+        update_packet_counters(col, "internetbox_wan", stats, labels, "on the internet connection since the Internet Box last booted")
+
+    # ── Internet connection ───────────────────────────────────────────
+    @collector.register_collector
+    def collect_wan_status(col: InternetBoxCollector) -> None:
+        status = json.loads(client.nmc.wan_status(details=True)).get("data") or {}
+        col.update_gauge(
+            name="internetbox_wan_connected",
+            value=1 if _has_internet(status) else 0,
+            labels={"link_type": status.get("LinkType", ""), "protocol": status.get("Protocol", "")},
+            description="Internet connection up (1) or down (0), as the web interface shows it",
         )
 
     # ── Wi-Fi traffic (cumulative counters per radio) ─────────────────
@@ -532,3 +683,74 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
                 labels=labels,
                 description="Total bytes sent to Wi-Fi clients on this radio since the Internet Box last booted",
             )
+            update_packet_counters(col, "internetbox_wifi", stats, labels, "on this radio since the Internet Box last booted")
+
+    # ── Wi-Fi access points ─────────────────────────────────────────
+    # The Wi-Fi's and the guest Wi-Fi's access points by name, with their band and whether they're the guest Wi-Fi's,
+    # e.g. {"wl0": ("5GHz", False), "wlguest2": ("2.4GHz", True)}. Finding them reads about 100 KB, so it's done once,
+    # and again after a collector that uses them fails.
+    access_points: dict[str, tuple[str, bool]] = {}
+
+    def wifi_access_points() -> dict[str, tuple[str, bool]]:
+        if not access_points:
+            main, guest = client.wifi._access_points()
+            access_points.update({name: (settings.get("Band") or "", False) for name, settings in main.items()})
+            access_points.update({name: (settings.get("Band") or "", True) for name, settings in guest.items()})
+        return access_points
+
+    @collector.register_collector
+    def collect_wifi_guest_traffic(col: InternetBoxCollector) -> None:
+        try:
+            for name, (band, guest) in wifi_access_points().items():
+                if not guest:
+                    continue
+                stats = json.loads(client.sysbus.net_dev_stats(name)).get("status", {})
+                labels = {"interface": name, "band": band}
+                col.update_counter(
+                    name="internetbox_wifi_guest_rx_bytes",
+                    value=stats["RxBytes"],
+                    labels=labels,
+                    description="Total bytes received from guest Wi-Fi devices on this access point",
+                )
+                col.update_counter(
+                    name="internetbox_wifi_guest_tx_bytes",
+                    value=stats["TxBytes"],
+                    labels=labels,
+                    description="Total bytes sent to guest Wi-Fi devices on this access point",
+                )
+                update_packet_counters(col, "internetbox_wifi_guest", stats, labels, "on this guest Wi-Fi access point")
+        except Exception:
+            access_points.clear()
+            raise
+
+    association_counts = {
+        "Success": ("internetbox_wifi_association_successes", "Times a device joined this Wi-Fi access point"),
+        "Fail": ("internetbox_wifi_association_failures", "Attempts to join this Wi-Fi access point that failed"),
+        "FailSecurity": (
+            "internetbox_wifi_association_security_failures",
+            "Attempts to join this Wi-Fi access point that failed the security check, e.g. with a wrong password",
+        ),
+        "Disconnect": ("internetbox_wifi_disconnections", "Times a device left this Wi-Fi access point"),
+        "FastReconnects": ("internetbox_wifi_fast_reconnections", "Times a device joined this Wi-Fi access point again soon after leaving"),
+    }
+
+    @collector.register_collector
+    def collect_wifi_associations(col: InternetBoxCollector) -> None:
+        try:
+            for name, (band, _) in wifi_access_points().items():
+                counts = json.loads(client.wifi.association_counts(name)).get("status", {})
+                for field, (metric, description) in association_counts.items():
+                    if field in counts:
+                        col.update_counter(
+                            name=metric, value=counts[field], labels={"interface": name, "band": band}, description=description
+                        )
+        except Exception:
+            access_points.clear()
+            raise
+
+
+def _has_internet(wan: dict) -> bool:
+    """Whether nmc.wan_status(details=True)'s data shows a working internet connection, the way the web UI decides it."""
+    state = wan.get("ConnectionState")
+    up = state in ("Bound", "Connected") or (state == "Renewing" and wan.get("Protocol") == "dhcp")
+    return up and wan.get("LinkState") == "up" and wan.get("IPAddress") != "0.0.0.0"
