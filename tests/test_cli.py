@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import operator
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -224,7 +225,8 @@ def test_timeout_option(args: list[str], env: dict[str, str], expected: tuple, m
 def test_timeout_option_refuses_less_than_a_second() -> None:
     result = runner.invoke(cli.app, ["--timeout", "0", "devices", "info"])
     assert result.exit_code == 2
-    assert "--timeout" in result.output
+    # Rich colors the error on GitHub Actions, which splits "--timeout" into "-" and "-timeout".
+    assert "--timeout" in re.sub(r"\x1b\[[0-9;]*m", "", result.output)
 
 
 def test_optional_int_and_dict_options(client: MagicMock) -> None:
