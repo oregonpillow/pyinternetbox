@@ -2,13 +2,13 @@
 
 ## Supported models
 
-| **Model**          | **Tested** | **Notes**                                        |
-| ------------------ | ---------- | ------------------------------------------------ |
-| Internet Box 2     | No         | Expected to work partially                       |
-| Internet Box 3     | No         | Expected to work partially                       |
-| Internet Box 4     | ✅         | Tested and confirmed to work (firmware 15.21.36) |
-| Internet Box 5     | No         | Expected to work                                 |
-| Internet Box 5 Pro | No         | Expected to work                                 |
+| **Model**          | **Tested** | **Notes**                                                                                                         |
+| ------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| Internet Box 2     | No         | Expected to work partially                                                                                        |
+| Internet Box 3     | No         | Expected to work partially                                                                                        |
+| Internet Box 4     | ✅         | Tested with version 0.7.0 (firmware 15.21.36). The features added since were tested on an Internet Box 5 Pro only |
+| Internet Box 5     | No         | Expected to work                                                                                                  |
+| Internet Box 5 Pro | ✅         | Tested (firmware 15.21.34), with a few differences: [see below](#internet-box-4-and-5-pro-differences)            |
 
 To check your model run `ibox devices info`. Submit a PR if you have a model not listed here.
 
@@ -20,7 +20,7 @@ The Internet Boxes Swisscom has sold since 2019. Wingo uses the Internet Box 3 a
 | --------------------- | ------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------- |
 | **Released**          | 2019                                                          | 2022                                              | 2025                                              | 2024                                              |
 | **Arcadyan model**    | GRV951AZWAX34-A-LSW                                           | PRV65AX34AB-B-LSW                                 | unknown                                           | PRV65BE3448B-B-H1-LSW                             |
-| **Reports itself as** | unknown                                                       | `IB4-00`                                          | unknown                                           | unknown                                           |
+| **Reports itself as** | unknown                                                       | `IB4-00`                                          | unknown                                           | `IB5-P-00`                                        |
 | **Copper line**       | ADSL, VDSL, G.fast                                            | –                                                 | ADSL, VDSL, G.fast                                | –                                                 |
 | **Fibre line**        | 1 Gbit/s fibre module; 10 Gbit/s XGS-PON with the XGS-PON kit | 10 Gbit/s XGS-PON built in; 1 Gbit/s fibre module | 10 Gbit/s XGS-PON built in; 1 Gbit/s fibre module | 10 Gbit/s XGS-PON built in; 1 Gbit/s fibre module |
 | **Ethernet ports**    | 1 × 2.5 Gbit/s, 4 × 1 Gbit/s                                  | 1 × 10 Gbit/s, 4 × 1 Gbit/s                       | 1 × 2.5 Gbit/s, 4 × 1 Gbit/s                      | 1 × 10 Gbit/s, 4 × 1 Gbit/s                       |
@@ -32,7 +32,7 @@ The Internet Boxes Swisscom has sold since 2019. Wingo uses the Internet Box 3 a
 | **Phone**             | 2 analog ports, DECT CAT-iq 2.0                               | 2 analog ports, DECT CAT-iq 2.0                   | 1 analog port, DECT CAT-iq 2.0                    | 1 analog port, DECT CAT-iq 2.0                    |
 | **USB**               | USB 3.0                                                       | 1 × USB 3.0                                       | 1 × USB 3.0                                       | USB 3.0                                           |
 | **Processor**         | unknown                                                       | unknown; Broadcom Wi-Fi                           | unknown                                           | unknown; Broadcom, says SoftAtHome                |
-| **Memory**            | unknown                                                       | 1 GB                                              | unknown                                           | unknown                                           |
+| **Memory**            | unknown                                                       | 1 GB                                              | unknown                                           | 2 GB                                              |
 | **Power use**         | 10.1–11.6 W                                                   | 9.6–10.3 W                                        | 11.6–12 W                                         | 15.5–15.7 W                                       |
 | **Power supply**      | 12 V, 3.2 A (38 W)                                            | 12 V, 3.2 A (38 W)                                | 12 V, 3.5 A (42 W)                                | 12 V, 3.5 A (42 W)                                |
 | **Size**              | 33 × 213 × 237 mm                                             | 33 × 213 × 237 mm                                 | 33 × 211 × 233 mm                                 | 65 × 186 × 190 mm                                 |
@@ -51,7 +51,7 @@ Notes:
 - **USB**: for the Internet Box 3, sources differ between one and two USB ports.
 - **Power use**: Swisscom's figure in normal use, with Wi-Fi, Ethernet and phone devices connected. It depends on the line, e.g. fibre or copper, so it's given from the lowest to the highest.
 - **Weight**: the "module weight" in Swisscom's carbon footprint factsheets, which list the power supply separately.
-- **Broadcom**: on the Internet Box 4, the Wi-Fi radios are called `wifi0_bcm` and `wifi1_bcm`, after Broadcom's driver. SoftAtHome says Swisscom's first Wi-Fi 7 box, the Internet Box 5 Pro, runs on Broadcom's chips.
+- **Broadcom**: on the Internet Box 4, the Wi-Fi radios are called `wifi0_bcm` and `wifi1_bcm`, after Broadcom's driver. SoftAtHome says Swisscom's first Wi-Fi 7 box, the Internet Box 5 Pro, runs on Broadcom's chips. Its radios are called `rad2g0`, `rad5g0` and `rad6g0`.
 
 ## An Internet Box 4, as it reports itself
 
@@ -69,20 +69,56 @@ Read with this library from an Internet Box 4 with hardware version 4.3 and firm
 - **Phone**: 2 analog ports (`FXS1`, `FXS2`) and the DECT base, CAT-iq 3.0
 - **USB**: 1 port
 
+## An Internet Box 5 Pro, as it reports itself
+
+Read with this library from an Internet Box 5 Pro with hardware version 3.1 and firmware 15.21.34:
+
+- **Memory**: 2,032,500 kB, about 2 GB
+- **Ethernet ports**: `ETH0` to `ETH3` at up to 1 Gbit/s, `ETH4` at up to 10 Gbit/s
+- **Wi-Fi radios**:
+  - `rad2g0`: 2.4 GHz, 802.11b/g/n/ax/be, channels up to 40 MHz
+  - `rad5g0`: 5 GHz, 802.11a/n/ac/ax/be, channels up to 160 MHz
+  - `rad6g0`: 6 GHz, 802.11ax/be, channels up to 320 MHz (160 MHz on firmware 15.10.20)
+- **Wi-Fi access points**: `vap2g0priv`, `vap5g0priv` and `vap6g0priv`, and `vap2g0guest` for the guest Wi-Fi
+- **Temperature sensors**: the processor and the three Wi-Fi radios. A radio that's off read -274 °C on firmware 15.10.20
+- **Phone**: the DECT base, CAT-iq 3.0
+
+The E2E tests pass: the read-only ones and those that change settings, including Wi-Fi off and on, each band off and on, WPS on and off, each band's channel and network settings, and a restart. Tests of what the box doesn't have are skipped: see the table below.
+
+## Internet Box 4 and 5 Pro differences
+
+Found with this library on an Internet Box 4 with firmware 15.21.36 and an Internet Box 5 Pro with firmware 15.21.34. Both run the same web interface (build 2638), so most differences come from the hardware. The library doesn't check the model: it asks the router, e.g. which radios it has, and whether `wifi.status()` has `TempEnable`. So the same code runs on both.
+
+| **What**                                                                  | **Internet Box 4**                                                                                                | **Internet Box 5 Pro**                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wi-Fi radios                                                              | `wifi0_bcm` (5 GHz), `wifi1_bcm` (2.4 GHz)                                                                        | `rad2g0`, `rad5g0`, `rad6g0`. Give them by name, e.g. `ibox wifi radio rad6g0`: the numbers, e.g. `ibox wifi radio 0`, are the Internet Box 4's                                                                                                                                                          |
+| Wi-Fi access points                                                       | `wl0` (5 GHz), `wl1` (2.4 GHz), `wlguest2` for the guest Wi-Fi                                                    | `vap2g0priv`, `vap5g0priv`, `vap6g0priv`, `vap2g0guest` for the guest Wi-Fi                                                                                                                                                                                                                              |
+| Wi-Fi on and off (`wifi.set_enabled()`)                                   | The router takes `Status`                                                                                         | The router refuses `Status` as read-only and takes `TempEnable`, like its web interface. The library sends whichever `wifi.status()` has                                                                                                                                                                 |
+| Wi-Fi 7 multi-link (MLO)                                                  | –                                                                                                                 | The bands form one network. With a band off (`wifi.set_band_enabled()`), multi-link is off for all bands. With 6 GHz off, 5 GHz took no devices after a restart until Wi-Fi was turned off and on again. The web interface has no switch for it, and the router refuses `MLOEnable` to the admin account |
+| 6 GHz network (`wifi.set_network()`, `set_channel()`)                     | Only with a WLAN-Box 3. Changing the 5 GHz network gives its 6 GHz network the same name, password and visibility | Its own name, password, visibility and channel, like its web interface's 6 GHz page: give `band="6GHz"`. Changing the 5 GHz network leaves it as it is                                                                                                                                                   |
+| WPS on and off (`wifi.set_wps_enabled()`)                                 | Not checked                                                                                                       | Restarts the Wi-Fi a few seconds after the router answers: wireless devices lose their connection for about 10 seconds                                                                                                                                                                                   |
+| Changes in quick succession (`wifi.set_enabled()`, `set_guest_enabled()`) | No problems seen                                                                                                  | The router answers before it switches. Turning Wi-Fi or the guest Wi-Fi off and on again within seconds left it in the wrong state, e.g. Wi-Fi off, and twice made Wi-Fi go down and up every minute for minutes                                                                                         |
+| A radio that's off                                                        | –                                                                                                                 | Answers `wifi.spectrum_info()` and `wifi.latest_power()` with an error. On firmware 15.10.20, its access point had no traffic counters, and it read -274 °C                                                                                                                                              |
+| Wi-Fi scan (`wifi.scan()`)                                                | Under 30 seconds                                                                                                  | About 20 seconds on 2.4 GHz and 38 on 6 GHz. The library waits up to 2 minutes for a scan                                                                                                                                                                                                                |
+| Position sensor (`nmc.orientation()`)                                     | ✅                                                                                                                | HTTP 404 (it answered on firmware 15.10.20)                                                                                                                                                                                                                                                              |
+| Home security agent (`security.home_security_status()`)                   | ✅                                                                                                                | ✅ (HTTP 404 on firmware 15.10.20)                                                                                                                                                                                                                                                                       |
+| MultipathTCP (`sysbus.multipath_tcp()`)                                   | ✅                                                                                                                | HTTP 404                                                                                                                                                                                                                                                                                                 |
+| Mobile internet backup's devices (`wwan.device()`, `device_results()`)    | ✅                                                                                                                | HTTP 404                                                                                                                                                                                                                                                                                                 |
+
 ## Your router's hardware
 
-| **What**                         | **Command**                               |
-| -------------------------------- | ----------------------------------------- |
-| Model, hardware and firmware     | `ibox devices info`                       |
-| Memory                           | `ibox devices memory-status`              |
-| An Ethernet port and its speed   | `ibox lan ethernet-port 4` (ports 0 to 4) |
-| A Wi-Fi radio                    | `ibox wifi radio 0` (radios 0, 1, ...)    |
-| The Wi-Fi standards of each band | `ibox wifi steering-operating-standards`  |
-| The fibre line                   | `ibox sysbus veip`                        |
-| Temperatures                     | `ibox temperature sensor`                 |
-| Phone ports                      | `ibox voice handsets`                     |
-| DECT standard                    | `ibox dect standard-version`              |
-| Position sensor                  | `ibox nmc orientation`                    |
+| **What**                         | **Command**                                                                               |
+| -------------------------------- | ----------------------------------------------------------------------------------------- |
+| Model, hardware and firmware     | `ibox devices info`                                                                       |
+| Memory                           | `ibox devices memory-status`                                                              |
+| An Ethernet port and its speed   | `ibox lan ethernet-port 4` (ports 0 to 4)                                                 |
+| A Wi-Fi radio                    | `ibox wifi radio 0` (radios 0, 1, ...), `ibox wifi radio rad6g0` on an Internet Box 5 Pro |
+| The Wi-Fi standards of each band | `ibox wifi steering-operating-standards`                                                  |
+| The fibre line                   | `ibox sysbus veip`                                                                        |
+| Temperatures                     | `ibox temperature sensor`                                                                 |
+| Phone ports                      | `ibox voice handsets`                                                                     |
+| DECT standard                    | `ibox dect standard-version`                                                              |
+| Position sensor                  | `ibox nmc orientation` (not on an Internet Box 5 Pro with firmware 15.21.34)              |
 
 If your box isn't in the table above, or something differs, please open an [issue](https://github.com/oregonpillow/pyinternetbox/issues) with what these commands show. Leave out the serial numbers and MAC addresses.
 
@@ -110,3 +146,4 @@ If your box isn't in the table above, or something differs, please open an [issu
   - [product page](https://www.swisscom.ch/de/privatkunden/produkte/internetrouter/details.html/internet-box-5-pro-11063851), [launch](https://www.swisscom.ch/de/about/news/2024/11/20-telco.html) (Swisscom)
   - [declaration of conformity](https://www.swisscom.ch/content/dam/assets/b2c/products/internet/help/pdf/ib5_pro_ce-doc_2024-0920r1.pdf) and [carbon footprint factsheet](https://www.swisscom.ch/content/dam/assets/b2c/products/internet/help/pdf/pcf_factsheet_ib5pro.pdf) (Swisscom)
   - [Wi-Fi certificate](https://api.cert.wi-fi.org/api/certificate/download/public?variantId=133878) (Wi-Fi Alliance)
+  - "Reports itself as", memory and the radio names: read from the router

@@ -4,6 +4,39 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
+pyinternetbox works on the Internet Box 5 Pro, Swisscom's Wi-Fi 7 router: its 6 GHz Wi-Fi has settings of its own, each band can be turned on or off, and the exporter finds the radios and access points a router has. A new timeout option sets how long to wait for the router's answers.
+
+### Upgrade notes
+
+- `wifi.status()` and `ibox wifi status` log in, so they need the router's password, also on an Internet Box 4. Without logging in, an Internet Box 5 Pro only says whether Wi-Fi is up.
+- `sysbus.time_status()` and `ibox sysbus time-status` only say whether the router's clock is synchronized, e.g. `{"status": null, "data": {"status": "Synchronized"}}`: read `data.status` instead of `status.Status`. The time servers are no longer in the answer. An Internet Box 5 Pro answered the former read with nothing.
+- `ibox wifi set-wps-enabled` asks before it runs: add `--yes` in scripts. The MCP server offers `wifi.set_wps_enabled()` only with `--allow-disruptive`. Turning WPS on or off restarts an Internet Box 5 Pro's Wi-Fi: wireless devices lose their connection for about 10 seconds.
+
+### Added
+
+- **Internet Box 5 Pro**: tested with firmware 15.21.34. Reading and changing settings work, including Wi-Fi off and on, each band off and on, WPS on and off, channels, and a restart. The features added since 0.7.0 were tested on an Internet Box 5 Pro only. See [Routers](https://oregonpillow.github.io/pyinternetbox/reference/models/#internet-box-4-and-5-pro-differences) for what differs from the Internet Box 4, e.g. the 5 Pro's Wi-Fi 7 multi-link, and services it doesn't have.
+- **6 GHz Wi-Fi**: on a router with 6 GHz Wi-Fi of its own, e.g. an Internet Box 5 Pro, change the 6 GHz network on its own, like the web interface's 6 GHz page: its name, password and visibility (`wifi.set_network(ssid="Home 6G", band="6GHz")`, `ibox wifi set-network --ssid "Home 6G" --band 6GHz`) and its channel (`wifi.set_channel("6GHz", 37, "160MHz")`, `wifi.search_channel("6GHz")`). The widths are the web interface's: 80 MHz, 160 MHz, or `Auto` for 160 or 320 MHz. The MCP server's `set_wifi_network` and `set_wifi_channel` take 6 GHz too.
+- **Wi-Fi bands**: turn one band on or off, e.g. 6 GHz on an Internet Box 5 Pro, like each band's switch in the web interface (`wifi.set_band_enabled()`, `ibox wifi set-band-enabled 6GHz false`). The CLI asks before it turns a band off. On an Internet Box 5 Pro, a band that's off also turns off Wi-Fi 7 multi-link, and with 6 GHz off, 5 GHz took no devices after the router restarted until Wi-Fi was turned off and on again.
+- **Wi-Fi radios by name**: `wifi.radio()`, `spectrum_info()`, `scan()`, `power()`, `latest_power()` and `per_antenna_rssi()` take a radio's name as well as its number, e.g. `ibox wifi radio rad6g0` for an Internet Box 5 Pro's 6 GHz radio. The numbers only fit the Internet Box 4's radios, `wifi0_bcm` and `wifi1_bcm`.
+- **Timeout**: how long to wait for each answer from the router, 30 seconds by default: `InternetBoxClient(timeout=60)`, `ibox --timeout 60`, or `IB_TIMEOUT=60` for the library, the CLI, the exporter and the MCP server. Connecting still gives up after 5 seconds, and Wi-Fi scans, backups and restores keep their own, longer limits.
+- **IPv6 prefix delegation**: the IPv6 prefixes the router has delegated to routers behind it, on an Internet Box 5 Pro (`dhcp.ipv6_prefix_leases()`, `ibox dhcp ipv6-prefix-leases`). `dhcp.ipv6_prefix_information()` now says what it returns: the home network's prefix and the delegated one.
+- **Exporter**: the Wi-Fi radio metrics have a `band` label, e.g. `5GHz`, so Prometheus starts new series for them. See [Wi-Fi radio metrics](https://oregonpillow.github.io/pyinternetbox/exporter/#wi-fi-radio-metrics).
+
+### Changed
+
+- **Wi-Fi settings**: on a router with 6 GHz Wi-Fi of its own, e.g. an Internet Box 5 Pro, `wifi.set_network(band="5GHz")` no longer changes the 6 GHz network too, as its web interface doesn't. On a router without, e.g. an Internet Box 4, it still gives the WLAN-Boxes' 6 GHz network the 5 GHz settings. Without `band`, all bands change, 6 GHz included.
+
+### Fixed
+
+- **Exporter**: the Wi-Fi radio and traffic metrics and `internetbox_time_synchronized` work on an Internet Box 5 Pro. The exporter finds the radios and access points the router has, instead of assuming the Internet Box 4's two. `radio_id` stays the radio's number on an Internet Box 4, e.g. `0`, and is the radio's name on other models, e.g. `rad6g0`. Radios that are off have only their settings.
+- **Exporter**: the traffic of an access point that's off, e.g. the guest Wi-Fi's, and of the fiber interface while the fiber isn't connected no longer makes the `wifi_traffic`, `wifi_guest_traffic` and `wan_traffic` collectors fail: an Internet Box 5 Pro has no counters for them then. Temperatures below absolute zero are left out: an Internet Box 5 Pro reads -274 °C for a radio that's off.
+- **Wi-Fi on an Internet Box 5 Pro**: `wifi.set_enabled(True)` turns Wi-Fi back on. Firmware 15.21.34 refuses `Status` as read-only, which left Wi-Fi off, so `set_enabled()` sends `TempEnable` instead where `wifi.status()` has it, like the web interface. `wifi.summary()` shows whether Wi-Fi and WPS are on, the MCP server's router overview whether Wi-Fi is on, and the Wi-Fi setters check the Wi-Fi's settings, now that `wifi.status()` logs in.
+- **Wi-Fi scan**: `wifi.scan()` waits up to 2 minutes for the router's answer. An Internet Box 5 Pro takes 38 seconds to scan 6 GHz, so the scan always failed after the 30 seconds the library waits for other answers.
+- **LEDs**: `led.party_time()` and `led.morse_code()` set the LEDs back to the brightness they had before, also when they're interrupted, instead of to 100.
+- **Documentation**: an Internet Box 5 Pro answers before it switches Wi-Fi or the guest Wi-Fi on or off. `wifi.set_enabled()` and `set_guest_enabled()` say to wait until `wifi.summary()` shows the change before the next one: changes within seconds of each other left Wi-Fi in the wrong state. `wifi.power()` also sets the radio's on switch, so use it only on radios that are on.
+
 ## [0.7.0] - 2026-12-06
 
 The exporter shows each Wi-Fi device's traffic and link quality, drops of the internet line, and whether the router's clock, DynDNS host names and phone lines work. It now also shows when it couldn't read part of the router, and comes with example Prometheus alerts. The MCP server's setup is documented for Claude, VS Code, Codex, Gemini CLI and Hermes Agent.
@@ -192,7 +225,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.4.0...v0.5.0

@@ -20,7 +20,6 @@ A limited selection of methods are available without authentication, which means
 | Sysbus.veip_mibs        | `ibox.sysbus.veip_mibs()`         | `ibox sysbus veip-mibs`         |
 | Voice.status            | `ibox.voice.status()`             | `ibox voice status`             |
 | Voice.trunks            | `ibox.voice.trunks()`             | `ibox voice trunks`             |
-| Wifi.status             | `ibox.wifi.status()`              | `ibox wifi status`              |
 | WWAN.status             | `ibox.wwan.status()`              | `ibox wwan status`              |
 | WWAN.mibs               | `ibox.wwan.mibs()`                | `ibox wwan mibs`                |
 

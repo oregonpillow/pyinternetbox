@@ -155,7 +155,7 @@ class FakeRouter:
         self.answers = dict(ANSWERS)
         self.requests: list[tuple[str, Any]] = []
 
-    def post(self, endpoint: str, data: Any = None, auth_required: bool = True) -> str:
+    def post(self, endpoint: str, data: Any = None, auth_required: bool = True, timeout: Any = None) -> str:
         key = f"{data['service']}:{data['method']}" if endpoint == "/ws" else endpoint
         self.requests.append((key, data))
         answer = self.answers.get(key, {"status": True})
@@ -562,7 +562,7 @@ def test_list_router_functions_of_a_group(client: InternetBoxClient) -> None:
     listing = json.loads(call(build_server(client, DISRUPTIVE), "list_router_functions", {"group": "wifi"})[1])
     channel = next(f for f in listing if f["function"].startswith("wifi.set_channel("))
     assert channel["action"] == "disruptive"
-    assert "band: Literal['2.4GHz', '5GHz']" in channel["function"]
+    assert "band: Literal['2.4GHz', '5GHz', '6GHz']" in channel["function"]
     secret = json.loads(call(build_server(client, WRITES), "list_router_functions", {"group": "wireguard"})[1])
     assert next(f for f in secret if f["function"].startswith("wireguard.add_client("))["description"].endswith("The result is a secret.")
     failed, text = call(build_server(client), "list_router_functions", {"group": "voice"})
@@ -570,11 +570,11 @@ def test_list_router_functions_of_a_group(client: InternetBoxClient) -> None:
 
 
 def test_call_router_function(client: InternetBoxClient, router: FakeRouter) -> None:
-    router.answers["/sysbus/NeMo/Intf/wifi0:get"] = {"status": {"Channel": 36}}
-    with patch.object(client.wifi, "radio", wraps=client.wifi.radio) as radio:
-        failed, text = call(build_server(client), "call_router_function", {"function": "wifi.radio", "arguments": {"id": "0"}})
+    router.answers["/sysbus/GenLog:readLogs"] = {"status": []}
+    with patch.object(client.genlog, "read_logs", wraps=client.genlog.read_logs) as read_logs:
+        failed, text = call(build_server(client), "call_router_function", {"function": "genlog.read_logs", "arguments": {"nrecords": "5"}})
     assert not failed
-    radio.assert_called_once_with(id=0)  # converted to the annotated type
+    read_logs.assert_called_once_with(nrecords=5)  # converted to the annotated type
 
 
 def test_wifi_scan_leaves_out_vendor_data(client: InternetBoxClient, router: FakeRouter) -> None:
@@ -596,7 +596,7 @@ def test_wifi_scan_leaves_out_vendor_data(client: InternetBoxClient, router: Fak
         ({"function": "voice.call_list"}, "No function 'voice.call_list'. list_router_functions lists"),
         ({"function": "wifi.radio"}, "wifi.radio needs id"),
         ({"function": "wifi.radio", "arguments": {"idx": 0}}, "wifi.radio has no argument idx. Its arguments: id."),
-        ({"function": "wifi.radio", "arguments": {"id": "zero"}}, "Invalid id for wifi.radio"),
+        ({"function": "genlog.read_logs", "arguments": {"nrecords": "five"}}, "Invalid nrecords for genlog.read_logs"),
         ({"function": "wifi.set_enabled", "arguments": {"enable": False}}, "must be started with --allow-disruptive"),
         ({"function": "firewall.set_upnp_enabled", "arguments": {"enable": False}}, "must be started with --allow-writes"),
     ],

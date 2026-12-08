@@ -65,7 +65,8 @@ class Events(APIClient):
         ``RxBytes``, ``TxBytes``, ``RxPackets``, ``TxPackets``, ``SignalStrength``, ``Noise`` and ``SignalNoiseRatio``.
         The counters are the device's: ``RxBytes`` is what it received, its download. They go on counting when the
         device reconnects. The list is empty for a Wi-Fi device that isn't connected, and for one on the guest Wi-Fi.
-        For a wired device, the router answers HTTP 404, "Object or parameter not found".
+        For a wired device, the router answers HTTP 404, "Object or parameter not found". An Internet Box 5 Pro also
+        answered so for Wi-Fi devices that weren't connected.
 
         Args:
             mac (str): the device's MAC address.

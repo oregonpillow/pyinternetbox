@@ -150,9 +150,33 @@ class DHCP(APIClient):
         return self.post("/sysbus/DHCPv4/Server/Stats:get", data)
 
     def ipv6_prefix_information(self) -> str:
-        """Get DHCPv6 prefix information"""
+        """Get the home network's IPv6 prefix, and the prefix the router delegates to routers behind it (DHCPv6 prefix
+        delegation), as in the web UI's system information.
+
+        PDPrefix and PDNetMask are the delegated prefix and its length. PDPrefix was empty with prefix delegation off
+        (DHCPIAPDEnable in lan.ipv6_configuration()), seen on an Internet Box 5 Pro with firmware 15.21.34.
+
+        Returns:
+            str: response content, e.g. {"status": {"2001:db8:1a3e:8c00::": {"Prefix": "2001:db8:1a3e:8c00::",
+                "PrefixLength": 64, "Enable": true, "PDPrefix": "", "PDNetMask": 60, ...}}}
+
+        """
         data = {"parameters": {"pool": "lan"}}
         return self.post("/sysbus/DHCPv6/Server:getPrefixInformation", data)
+
+    def ipv6_prefix_leases(self) -> str:
+        """Get the IPv6 prefixes the router has delegated to routers behind it (DHCPv6 prefix delegation), e.g. to a
+        second router.
+
+        The list was empty with prefix delegation off (DHCPIAPDEnable in lan.ipv6_configuration()), seen on an Internet
+        Box 5 Pro with firmware 15.21.34. The Internet Box 4 doesn't have it (firmware 15.21.36).
+
+        Returns:
+            str: response content, e.g. {"status": []}
+
+        """
+        data = {"parameters": {}}
+        return self.post("/sysbus/DHCPv6/Server:getPDPrefixLeases", data)
 
     def ipv6_server_status(self) -> str:
         """Get whether the router's DHCPv6 server, which gives devices their IPv6 settings, runs: "Enabled" or "Disabled"."""

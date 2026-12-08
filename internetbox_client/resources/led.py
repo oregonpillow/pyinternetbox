@@ -1,3 +1,4 @@
+import json
 import time
 from typing import Literal
 
@@ -55,6 +56,8 @@ class LED(APIClient):
     def party_time(self, mode: Literal["on", "off"] = "on", flashes: int = 10, interval: float = 0.3) -> str:
         """Flash the Status and Wireless LEDs alternately for a fun party effect.
 
+        Afterwards, both LEDs are as bright as before, also if the flashing is interrupted.
+
         Args:
             mode (str): "on" to start flashing, "off" to stop (sets both LEDs to full brightness).
             flashes (int): Number of flash cycles when mode is "on". Default is 10.
@@ -66,16 +69,18 @@ class LED(APIClient):
             self.set("Wireless", 100)
             return "Party stopped. Lights restored."
 
-        for _ in range(flashes):
-            self.set("Status", 100)
-            self.set("Wireless", 0)
-            time.sleep(interval)
-            self.set("Status", 0)
-            self.set("Wireless", 100)
-            time.sleep(interval)
-
-        self.set("Status", 100)
-        self.set("Wireless", 100)
+        before = {led: self._brightness(led) for led in ("Status", "Wireless")}
+        try:
+            for _ in range(flashes):
+                self.set("Status", 100)
+                self.set("Wireless", 0)
+                time.sleep(interval)
+                self.set("Status", 0)
+                self.set("Wireless", 100)
+                time.sleep(interval)
+        finally:
+            for led, brightness in before.items():
+                self.set(led, brightness)
         return "Party over. Lights restored."
 
     _MORSE_CODE: dict[str, str] = {
@@ -129,6 +134,8 @@ class LED(APIClient):
     def morse_code(self, message: str, led: Literal["Status", "Wireless"] = "Status", dot_duration: float = 0.15) -> str:
         """Flash a message in Morse code on the specified LED(s).
 
+        Afterwards, the LED is as bright as before, also if the flashing is interrupted.
+
         Args:
             message (str): The text message to encode and flash.
             led (str): Which LED to flash. "Status" or "Wireless". Default is "Status".
@@ -155,23 +162,30 @@ class LED(APIClient):
         morse_str_parts: list[str] = []
         words = message.upper().split(" ")
 
-        for word_idx, word in enumerate(words):
-            morse_str_parts.append("  ".join(self._MORSE_CODE.get(ch, "") for ch in word if ch in self._MORSE_CODE))
-            for char_idx, char in enumerate(word):
-                code = self._MORSE_CODE.get(char)
-                if code is None:
-                    continue
-                for sym_idx, symbol in enumerate(code):
-                    _flash(dot_duration if symbol == "." else dash_duration)
-                    if sym_idx < len(code) - 1:
-                        time.sleep(symbol_gap)
-                if char_idx < len(word) - 1:
-                    time.sleep(char_gap)
-            if word_idx < len(words) - 1:
-                time.sleep(word_gap)
-
-        for led in leds:
-            self.set(led, 100)
+        before = {led: self._brightness(led) for led in leds}
+        try:
+            for word_idx, word in enumerate(words):
+                morse_str_parts.append("  ".join(self._MORSE_CODE.get(ch, "") for ch in word if ch in self._MORSE_CODE))
+                for char_idx, char in enumerate(word):
+                    code = self._MORSE_CODE.get(char)
+                    if code is None:
+                        continue
+                    for sym_idx, symbol in enumerate(code):
+                        _flash(dot_duration if symbol == "." else dash_duration)
+                        if sym_idx < len(code) - 1:
+                            time.sleep(symbol_gap)
+                    if char_idx < len(word) - 1:
+                        time.sleep(char_gap)
+                if word_idx < len(words) - 1:
+                    time.sleep(word_gap)
+        finally:
+            for led, brightness in before.items():
+                self.set(led, brightness)
 
         morse_display = "   ".join(morse_str_parts)
         return f"Morse code for '{message}': {morse_display}"
+
+    def _brightness(self, type: Literal["Status", "Wireless"]) -> int:
+        """The LED's brightness, or 100 if the router doesn't say."""
+        settings = json.loads(self.status(type)).get("status")
+        return int(settings.get("Brightness", 100)) if isinstance(settings, dict) else 100

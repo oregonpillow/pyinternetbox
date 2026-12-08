@@ -21,6 +21,8 @@ runner = CliRunner()
 _COMMANDS = [
     ("wifi", "set_enabled"),
     ("wifi", "set_guest_enabled"),
+    ("wifi", "set_band_enabled"),
+    ("wifi", "set_wps_enabled"),
     ("wifi", "set_network"),
     ("wifi", "set_guest_network"),
     ("mst", "set"),
@@ -207,6 +209,24 @@ def test_standard_not_offered_shows_message() -> None:
     assert "The 5GHz standard must be one of 7, 6, 5, got 8" in result.output
 
 
+@pytest.mark.parametrize(("args", "env", "expected"), [(["--timeout", "90"], {}, (5, 90)), ([], {"IB_TIMEOUT": "45"}, (5, 45))])
+def test_timeout_option(args: list[str], env: dict[str, str], expected: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("IB_TIMEOUT", raising=False)
+    made = []
+    with patch.object(cli, "_output"), patch("internetbox_client.client.SessionManager") as sm:
+        sm.return_value.post.return_value = '{"status": true}'
+        result = runner.invoke(cli.app, [*args, "devices", "info"], env=env)
+        made.extend(call.kwargs.get("timeout") for call in sm.call_args_list)
+    assert result.exit_code == 0, result.output
+    assert made == [expected]
+
+
+def test_timeout_option_refuses_less_than_a_second() -> None:
+    result = runner.invoke(cli.app, ["--timeout", "0", "devices", "info"])
+    assert result.exit_code == 2
+    assert "--timeout" in result.output
+
+
 def test_optional_int_and_dict_options(client: MagicMock) -> None:
     args = ["mst", "set", "aa:bb:cc:dd:ee:ff", "--minutes-per-day", "90", "--allowed-time", '{"Sat": 240}']
     assert runner.invoke(cli.app, args).exit_code == 0
@@ -290,6 +310,13 @@ _CONFIRMED = [
     (["wifi", "set-enabled", "false"], "Turn off all Wi-Fi networks?", "wifi.set_enabled", {"enable": False}),
     (["wifi", "set-guest-enabled", "false"], "Turn off the guest Wi-Fi?", "wifi.set_guest_enabled", {"enable": False, "hours": 0}),
     (
+        ["wifi", "set-band-enabled", "6GHz", "false"],
+        "Turn off this Wi-Fi band?",
+        "wifi.set_band_enabled",
+        {"band": "6GHz", "enable": False},
+    ),
+    (["wifi", "set-wps-enabled", "true"], "Turn WPS on or off?", "wifi.set_wps_enabled", {"enable": True}),
+    (
         ["wifi", "set-network", "--ssid", "Home", "--no-visible", "--band", "5GHz"],
         "Change the Wi-Fi settings?",
         "wifi.set_network",
@@ -371,7 +398,12 @@ def test_yes_skips_question(client: MagicMock, args: list[str], question: str, m
 
 
 @pytest.mark.parametrize(
-    ("args", "method"), [(["wifi", "set-enabled", "true"], "set_enabled"), (["wifi", "set-guest-enabled", "true"], "set_guest_enabled")]
+    ("args", "method"),
+    [
+        (["wifi", "set-enabled", "true"], "set_enabled"),
+        (["wifi", "set-guest-enabled", "true"], "set_guest_enabled"),
+        (["wifi", "set-band-enabled", "5GHz", "true"], "set_band_enabled"),
+    ],
 )
 def test_turning_wifi_on_doesnt_ask(client: MagicMock, args: list[str], method: str) -> None:
     result = runner.invoke(cli.app, args)

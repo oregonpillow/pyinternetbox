@@ -29,6 +29,7 @@ _hostname: str = "https://internetbox.swisscom.ch"
 _password: str = ""
 _username: str = "admin"
 _insecure: bool = False
+_timeout: float | None = None
 
 
 def _version_callback(value: bool) -> None:
@@ -47,15 +48,25 @@ def main(
     insecure: Annotated[
         bool, typer.Option("--insecure", "-k", help="Skip SSL certificate verification (done automatically when --host is an IP address).")
     ] = False,
+    timeout: Annotated[
+        Optional[float],
+        typer.Option(
+            "--timeout",
+            envvar="IB_TIMEOUT",
+            min=1,
+            help="Seconds to wait for each answer from the router. Default: 30. Wi-Fi scans and backups wait longer.",
+        ),
+    ] = None,
     version: Annotated[
         bool, typer.Option("--version", "-V", callback=_version_callback, is_eager=True, help="Show the version and exit.")
     ] = False,
 ):
-    global _hostname, _password, _username, _insecure
+    global _hostname, _password, _username, _insecure, _timeout
     _hostname = hostname
     _password = password
     _username = username
     _insecure = insecure
+    _timeout = timeout
 
 
 def _output(raw: str) -> None:
@@ -70,7 +81,9 @@ def _output(raw: str) -> None:
 def _make_client() -> InternetBoxClient:
     from internetbox_client import InternetBoxClient
 
-    return InternetBoxClient(hostname=_hostname, password=_password, username=_username, ssl_verify=False if _insecure else None)
+    return InternetBoxClient(
+        hostname=_hostname, password=_password, username=_username, ssl_verify=False if _insecure else None, timeout=_timeout
+    )
 
 
 _DEFAULT_HOST_HINT = (

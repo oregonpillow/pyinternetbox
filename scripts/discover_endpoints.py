@@ -45,8 +45,12 @@ WRITE_PREFIXES = (
 
 # Top-level objects that the web UI and client don't reference but exist on SoftAtHome firmware.
 EXTRA_ROOTS = ("Screen", "HomeLan", "UPnP-IGD", "SFP", "UplinkMonitor", "Time", "Hosts", "IoTService", "USBHosts", "WOL")
-# Readable objects whose parents are hidden (NeMo.Intf lists nothing, but its interfaces can be read).
-EXTRA_SEEDS = ("NeMo/Intf/lan", "NeMo/Intf/data", "NeMo/Intf/lo", "NeMo/Intf/wl0", "NeMo/Intf/eth0", "NeMo/Intf/veip0")
+# Readable objects whose parents are hidden (NeMo.Intf lists nothing, but its interfaces can be read). The Wi-Fi access
+# points and radios are an Internet Box 4's (wl0, wifi0_bcm) and an Internet Box 5 Pro's (vap5g0priv, rad5g0).
+EXTRA_SEEDS = (
+    "NeMo/Intf/lan", "NeMo/Intf/data", "NeMo/Intf/lo", "NeMo/Intf/eth0", "NeMo/Intf/veip0",
+    "NeMo/Intf/wl0", "NeMo/Intf/wifi0_bcm", "NeMo/Intf/vap5g0priv", "NeMo/Intf/rad5g0",
+)  # fmt: skip
 
 DYNAMIC = "{id}"
 

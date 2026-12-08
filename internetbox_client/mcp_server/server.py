@@ -958,7 +958,7 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
         ] = None,
         visible: Annotated[bool | None, Field(description="False hides the network name. Main network only.")] = None,
         band: Annotated[
-            Literal["2.4GHz", "5GHz"] | None,
+            Literal["2.4GHz", "5GHz", "6GHz"] | None,
             Field(description="Change one band only, when the bands have separate settings. Main network only."),
         ] = None,
     ) -> str:
@@ -981,12 +981,17 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
     def set_wifi_channel(
         ctx: Context,
         confirmation: Annotated[ElicitationResult[Confirmation], Resolve(ask_wifi_channel)],
-        band: Literal["2.4GHz", "5GHz"],
+        band: Literal["2.4GHz", "5GHz", "6GHz"],
         channel: Annotated[
-            int | Literal["auto"], Field(description='A channel, or "auto". 2.4 GHz: usually 1 to 13. 5 GHz: 36 to 64 or 100 to 112.')
+            int | Literal["auto"],
+            Field(description='A channel, or "auto". 2.4 GHz: usually 1 to 13. 5 GHz: 36 to 64 or 100 to 112. 6 GHz: usually 1 to 93.'),
         ],
         bandwidth: Annotated[
-            str | None, Field(description='2.4 GHz: "20MHz" or "40MHz". 5 GHz: "80MHz", or "Auto" for 80 or 160 MHz. Default: unchanged.')
+            str | None,
+            Field(
+                description='2.4 GHz: "20MHz" or "40MHz". 5 GHz: "80MHz", or "Auto" for 80 or 160 MHz. 6 GHz: "80MHz", "160MHz", '
+                'or "Auto" for 160 or 320 MHz. Default: unchanged.'
+            ),
         ] = None,
     ) -> str:
         """Set a band's Wi-Fi channel, or let the router choose it. Devices on the band lose their connection for a

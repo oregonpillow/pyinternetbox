@@ -7,14 +7,14 @@ from typing import Literal
 
 import requests
 
-from internetbox_client.utils.APIClient import APIClient
+from internetbox_client.utils.APIClient import SCAN_TIMEOUT, APIClient
 from internetbox_client.utils.helpers import normalize_mac
 from internetbox_client.utils.labels import disruptive, write
 
 # The web UI offers these 5 GHz channels, though the radio supports more. 52 to 112 are DFS channels.
 _5GHZ_CHANNELS = (36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112)
-# The web UI's channel widths. 5 GHz "Auto" is 80 or 160 MHz.
-_BANDWIDTHS = {"2.4GHz": ("20MHz", "40MHz"), "5GHz": ("80MHz", "Auto")}
+# The web UI's channel widths. 5 GHz "Auto" is 80 or 160 MHz, 6 GHz "Auto" 160 or 320 MHz.
+_BANDWIDTHS = {"2.4GHz": ("20MHz", "40MHz"), "5GHz": ("80MHz", "Auto"), "6GHz": ("80MHz", "160MHz", "Auto")}
 # The Wi-Fi standards the web UI offers, by band and newest standard: 4 is its "Wi-Fi 4 and lower", 5 "Wi-Fi 5 and lower".
 _STANDARDS = {
     "2.4GHz": {7: "b,g,n,ax,be", 6: "b,g,n,ax", 4: "b,g,n"},
@@ -61,6 +61,14 @@ def _access_point(id: int | str) -> str:
     return name
 
 
+def _radio_interface(id: int | str) -> str:
+    """A radio's name, e.g. "wifi0_bcm", from its number or name."""
+    name = f"wifi{id}_bcm" if isinstance(id, int) or id.isdigit() else id
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise ValueError(f'A radio is a number or a name such as "rad5g0", got {id!r}')
+    return name
+
+
 def _network_summary(network: str, access_point: dict) -> dict:
     security = access_point.get("Security") or {}
     return {
@@ -97,9 +105,14 @@ class Wifi(APIClient):
     """Query and configure Wi-Fi radios, SSIDs, guest networks, and band steering."""
 
     def status(self) -> str:
-        """Get Wi-Fi status"""
+        """Get Wi-Fi status: whether Wi-Fi is on (Enable), whether the bands share their settings (ConfigurationMode)
+        and whether WPS is on (WPSEnable).
+
+        An Internet Box 4 answers in "data", an Internet Box 5 Pro in "status". Without logging in, the Internet Box 5
+        Pro only answers Status, so this logs in.
+        """
         data = {"parameters": {}}
-        return self.post("/sysbus/NMC/Wifi:get", data, auth_required=False)
+        return self.post("/sysbus/NMC/Wifi:get", data)
 
     def summary(self) -> str:
         """A short overview of the Wi-Fi and guest Wi-Fi networks: name, password, channel and devices of each band.
@@ -131,7 +144,11 @@ class Wifi(APIClient):
 
         Turning Wi-Fi off disconnects every wireless device, including this computer if it uses Wi-Fi. Turn it back on
         from a wired connection or with the button on the router. The guest network stays off when Wi-Fi comes back on
-        (the web UI's switch doesn't turn it on again either): use set_guest_enabled() for that.
+        (the web UI's switch doesn't turn it on again either): use set_guest_enabled() for that. A band turned off with
+        set_band_enabled() stays off too.
+
+        The router answers before it switches, and an Internet Box 5 Pro (firmware 15.21.34) turns Wi-Fi off a few
+        seconds later: turning it back on before that once left it off. Wait until summary() shows the networks down.
 
         Args:
             enable (bool): True to turn Wi-Fi on, False to turn it off.
@@ -141,11 +158,38 @@ class Wifi(APIClient):
 
         """
         current = self._settings()
-        # Internet Box 5 models: the web UI sends TempEnable instead of Status (untested).
-        parameters = {"Enable": enable, "Status": enable}
+        # Like the web UI: an Internet Box 5 Pro refuses Status as read-only and takes TempEnable (seen on firmware 15.21.34).
+        parameters = {"Enable": enable, "TempEnable" if "TempEnable" in current else "Status": enable}
         if "ConfigurationMode" in current:
             parameters["ConfigurationMode"] = current["ConfigurationMode"]
         return self.post("/sysbus/NMC/Wifi:set", {"parameters": parameters})
+
+    @disruptive
+    def set_band_enabled(self, band: Literal["2.4GHz", "5GHz", "6GHz"], enable: bool) -> str:
+        """Turn one band's Wi-Fi on or off, like each band's switch in the web UI's Wi-Fi settings.
+
+        Devices on the band move to another band, or lose their connection if they can't. The guest Wi-Fi uses the same
+        radios, so it stops on that band too. Turning Wi-Fi as a whole off and on (set_enabled()) keeps each band's
+        setting. summary() shows which bands are up: a band takes about 20 seconds to come back on.
+
+        Seen on an Internet Box 5 Pro (firmware 15.21.34): a band that's off turns off Wi-Fi 7 multi-link (MLO) for the
+        others too (MLDStatus "BSSDisabled" in lan.mibs()). With 6 GHz off, after the router restarted, 5 GHz showed as
+        up but no device could join it until Wi-Fi was turned off and on again with set_enabled(). With all bands on,
+        it restarted normally.
+
+        Args:
+            band (str): "2.4GHz" or "5GHz", or "6GHz" on a router that has it, e.g. an Internet Box 5 Pro.
+            enable (bool): True to turn the band on, False to turn it off.
+
+        Returns:
+            str: response content
+
+        Raises:
+            ValueError: if the router has no such band, or doesn't accept the change.
+
+        """
+        access_point, radio_name, _ = self._radio(band)
+        return self._set_wlan_mibs(access_point, {"wlanradio": {radio_name: {"PersistentEnable": enable}}})
 
     @disruptive
     def set_network(
@@ -153,7 +197,7 @@ class Wifi(APIClient):
         ssid: str | None = None,
         password: str | None = None,
         visible: bool | None = None,
-        band: Literal["2.4GHz", "5GHz"] | None = None,
+        band: Literal["2.4GHz", "5GHz", "6GHz"] | None = None,
     ) -> str:
         """Change the Wi-Fi network's name, password or visibility, like the Wi-Fi settings in the web UI.
 
@@ -164,13 +208,18 @@ class Wifi(APIClient):
         Like the web UI, this saves all bands at once. A computer on the Wi-Fi may lose its connection then, so the
         router's answer may not arrive, e.g. a timeout, although the change was made: see summary() once it's back.
 
+        A router without 6 GHz Wi-Fi of its own, e.g. an Internet Box 4, keeps a 6 GHz network for WLAN-Box 3 extenders:
+        changing the 5 GHz network gives it the same name, password and visibility. The web UI does that too, except
+        while the bands have separate settings and a WLAN-Box 3 is connected: it then has a page of its own for the
+        6 GHz network, which this can't change.
+
         Args:
             ssid (str | None): network name, 2 to 32 letters, digits, spaces or symbols, e.g. "MyHome".
             password (str | None): 12 to 63 characters, with a lower-case letter, an upper-case letter, a digit and a
                 symbol such as - or !.
             visible (bool | None): False hides the network name: devices then have to enter it to join.
-            band (str | None): "2.4GHz" or "5GHz" to change one band only. Only when the bands have separate
-                settings (see ConfigurationMode in status()). Default: all bands.
+            band (str | None): "2.4GHz", "5GHz" or "6GHz" to change one band only, e.g. "6GHz" on an Internet Box 5
+                Pro. Only when the bands have separate settings (see ConfigurationMode in status()). Default: all bands.
 
         Returns:
             str: response content
@@ -185,8 +234,8 @@ class Wifi(APIClient):
         main, guest = self._access_points()
         changed = main
         if band is not None:
-            if band not in ("2.4GHz", "5GHz"):
-                raise ValueError(f'band must be "2.4GHz" or "5GHz", got {band!r}')
+            if band not in _BANDWIDTHS:
+                raise ValueError(f'band must be "2.4GHz", "5GHz" or "6GHz", got {band!r}')
             if self._settings().get("ConfigurationMode"):
                 raise ValueError("The Wi-Fi bands share their settings (combined mode), so a single band can't be changed.")
             changed = {name: access_point for name, access_point in main.items() if access_point["Band"] == band}
@@ -222,12 +271,15 @@ class Wifi(APIClient):
                         "passwords. Give them the same password, or different names."
                     )
         saves, copies = [], []
+        # A router with 6 GHz Wi-Fi of its own has it among the access points; its web UI then leaves it out when the
+        # 5 GHz settings change (seen on an Internet Box 5 Pro).
+        copy_to_6ghz = not any(access_point["Band"] == "6GHz" for access_point in main.values())
         # Like the web UI, all bands are saved at once: a computer on one band may lose its connection as soon as that
         # band has its new settings, and couldn't send the others after it.
         with ThreadPoolExecutor(max_workers=2 * len(new_settings)) as pool:
             for name, settings in new_settings.items():
                 saves.append(pool.submit(self._set_wlan_config, name, settings))
-                if main[name]["Band"] == "5GHz":
+                if copy_to_6ghz and main[name]["Band"] == "5GHz":
                     copies.append(pool.submit(self._copy_to_6ghz, settings))
         responses = [save.result() for save in saves]
         for copy in copies:
@@ -273,11 +325,15 @@ class Wifi(APIClient):
             response = self._set_wlan_config(name, settings)
         return response
 
-    @write
+    @disruptive
     def set_wps_enabled(self, enable: bool) -> str:
         """Turn WPS on or off, like the WPS switch in the web UI's Wi-Fi settings.
 
         With WPS on, the WPS button on the router or start_wps_pairing() lets a device join without the password.
+
+        Turning WPS on or off restarts the Wi-Fi: wireless devices lose their connection for about 10 seconds (seen on
+        an Internet Box 5 Pro with firmware 15.21.34, a few seconds after the router answered). Writing the current
+        setting back changes nothing.
 
         Args:
             enable (bool): True to turn WPS on, False to turn it off.
@@ -315,7 +371,7 @@ class Wifi(APIClient):
         return self.post("/sysbus/NMC/Wifi:stopPairing", data)
 
     @disruptive
-    def set_channel(self, band: Literal["2.4GHz", "5GHz"], channel: int | Literal["auto"], bandwidth: str | None = None) -> str:
+    def set_channel(self, band: Literal["2.4GHz", "5GHz", "6GHz"], channel: int | Literal["auto"], bandwidth: str | None = None) -> str:
         """Set a band's Wi-Fi channel, or let the router choose it, like the channel settings in the web UI.
 
         Devices on the band lose their connection for a moment while the radio changes channel. On 5 GHz channels 52 to
@@ -323,11 +379,12 @@ class Wifi(APIClient):
         it hears one. The guest network uses the same radios, so it changes too.
 
         Args:
-            band (str): "2.4GHz" or "5GHz".
-            channel (int | str): a channel, or "auto" to let the router choose. 2.4 GHz: one of the radio's
-                PossibleChannels in lan.mibs(), usually 1 to 13. 5 GHz: 36 to 64 or 100 to 112, like the web UI.
+            band (str): "2.4GHz", "5GHz", or "6GHz" on a router with 6 GHz Wi-Fi, e.g. an Internet Box 5 Pro.
+            channel (int | str): a channel, or "auto" to let the router choose. 2.4 and 6 GHz: one of the radio's
+                PossibleChannels in lan.mibs(), usually 1 to 13 on 2.4 GHz and 1 to 93 (every fourth) on 6 GHz. 5 GHz:
+                36 to 64 or 100 to 112, like the web UI.
             bandwidth (str | None): channel width. 2.4 GHz: "20MHz" or "40MHz". 5 GHz: "80MHz", or "Auto" for 80 or
-                160 MHz. Default: keep the current width.
+                160 MHz. 6 GHz: "80MHz", "160MHz", or "Auto" for 160 or 320 MHz. Default: keep the current width.
 
         Returns:
             str: response content
@@ -347,7 +404,7 @@ class Wifi(APIClient):
                 allowed = _5GHZ_CHANNELS
             else:
                 possible = str(radio.get("PossibleChannels") or "").split(",")
-                allowed = tuple(int(c) for c in possible if c.strip().isdigit()) or tuple(range(1, 14))
+                allowed = tuple(int(c) for c in possible if c.strip().isdigit()) or (tuple(range(1, 14)) if band == "2.4GHz" else ())
             if isinstance(channel, bool) or channel not in allowed:
                 raise ValueError(f'The {band} channel must be "auto" or one of {", ".join(map(str, allowed))}, got {channel!r}')
             settings = {"Channel": channel, "AutoChannelEnable": False}
@@ -356,14 +413,14 @@ class Wifi(APIClient):
         return self._set_wlan_mibs(access_point, {"wlanradio": {radio_name: settings}})
 
     @disruptive
-    def search_channel(self, band: Literal["2.4GHz", "5GHz"]) -> str:
+    def search_channel(self, band: Literal["2.4GHz", "5GHz", "6GHz"]) -> str:
         """Let the router choose a band's channel again now, like "Search again" in the web UI's Wi-Fi settings.
 
         Only when the band's channel is set to "auto" (see set_channel()). Finding a channel may take a minute; if the
         router moves to another one, devices on the band lose their connection for a moment.
 
         Args:
-            band (str): "2.4GHz" or "5GHz".
+            band (str): "2.4GHz", "5GHz", or "6GHz" on a router with 6 GHz Wi-Fi.
 
         Returns:
             str: response content
@@ -392,16 +449,22 @@ class Wifi(APIClient):
         return json.loads(self.post(f"/sysbus/NeMo/Intf/{interface}:getMIBs", data))["status"]
 
     def _access_points(self) -> tuple[dict[str, dict], dict[str, dict]]:
-        """The Wi-Fi and the guest Wi-Fi access points by name, e.g. "wl0": their settings, with their radio's band and
-        channel added as "Band" and "Channel"."""
+        """The Wi-Fi and the guest Wi-Fi access points by name, e.g. "wl0": their settings, with their radio's name, band
+        and channel added as "Radio", "Band" and "Channel"."""
         found = []
         for interface in ("lan", "guest"):
             mibs = self._mibs(interface)
             radios = mibs.get("wlanradio") or {}
             access_points = {}
             for name, settings in (mibs.get("wlanvap") or {}).items():
-                radio = radios.get(_radio_name(mibs, name)) or {}
-                access_points[name] = {**settings, "Band": radio.get("OperatingFrequencyBand"), "Channel": radio.get("Channel")}
+                radio_name = _radio_name(mibs, name)
+                radio = radios.get(radio_name) or {}
+                access_points[name] = {
+                    **settings,
+                    "Radio": radio_name,
+                    "Band": radio.get("OperatingFrequencyBand"),
+                    "Channel": radio.get("Channel"),
+                }
             found.append(access_points)
         main, guest = found
         # The guest interface also lists the Wi-Fi's access points.
@@ -410,7 +473,7 @@ class Wifi(APIClient):
     def _radio(self, band: str) -> tuple[str, str, dict]:
         """The Wi-Fi access point on band, e.g. "wl0", its radio, e.g. "wifi0_bcm", and the radio's settings."""
         if band not in _BANDWIDTHS:
-            raise ValueError(f'band must be "2.4GHz" or "5GHz", got {band!r}')
+            raise ValueError(f'band must be "2.4GHz", "5GHz" or "6GHz", got {band!r}')
         mibs = self._mibs("lan")
         radios = mibs.get("wlanradio") or {}
         for access_point in mibs.get("wlanvap") or {}:
@@ -434,7 +497,8 @@ class Wifi(APIClient):
         return response
 
     def _copy_to_6ghz(self, settings: dict) -> None:
-        """Give the 6 GHz network the 5 GHz name, password and visibility, as the web UI does. Wi-Fi extenders use it."""
+        """Give the 6 GHz network of a router without 6 GHz Wi-Fi of its own the 5 GHz name, password and visibility.
+        WLAN-Box 3 extenders use it."""
         entries = json.loads(self.ssid()).get("status") or {}
         name = next((name for name, entry in entries.items() if str(entry.get("Band")) == "6" and "guest" not in name.lower()), None)
         if name is None:
@@ -513,7 +577,9 @@ class Wifi(APIClient):
 
         Turning it on also sets its timer, with 0 hours to none, so a timer that was running starts again
         (activation_timer() has the seconds left). Turning it off leaves the timer as it is: setting the timer turns the
-        guest Wi-Fi on, also with 0 hours (seen on an Internet Box 4).
+        guest Wi-Fi on, also with 0 hours (seen on an Internet Box 4). An Internet Box 5 Pro (firmware 15.21.34) does that
+        a moment after answering: turning the guest Wi-Fi off right after turning it on can leave it on. Wait until
+        summary() shows it up first.
 
         Args:
             enable (bool): True to turn the guest network on, False to turn it off.
@@ -534,12 +600,13 @@ class Wifi(APIClient):
             self.post("/sysbus/NMC/WlanTimer:setActivationTimer", {"parameters": {"InterfaceName": "guest", "Timeout": hours}})
         return result
 
-    def radio(self, id: int) -> str:
+    def radio(self, id: int | str) -> str:
         """Get Wi-Fi radio settings
 
         Args:
-            id (int): radio number, as in the radio's name "wifi{id}_bcm". Which band a radio serves differs between
-                routers: OperatingFrequencyBand in the response shows it.
+            id (int | str): radio number, as in the radio's name "wifi{id}_bcm" on an Internet Box 4, or its whole name,
+                e.g. "rad5g0" on an Internet Box 5 Pro. The names are under "wlanradio" in lan.mibs(). Which band a
+                radio serves differs between routers: OperatingFrequencyBand in the response shows it.
 
         Returns:
             str: response content
@@ -547,25 +614,29 @@ class Wifi(APIClient):
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/wifi{id}_bcm:get", data)
+        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:get", data)
 
-    def spectrum_info(self, id: int) -> str:
+    def spectrum_info(self, id: int | str) -> str:
         """Get spectrum information for a radio
 
+        A radio that's off answers with an error (seen on an Internet Box 5 Pro).
+
         Args:
-            id (int): radio number, as in the radio's name "wifi{id}_bcm". Which band a radio serves differs between
-                routers: OperatingFrequencyBand in radio(id) shows it.
+            id (int | str): radio number or name: see radio().
 
         Returns:
             str: response content
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/wifi{id}_bcm:getSpectrumInfo", data)
+        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:getSpectrumInfo", data)
 
     @write
-    def scan(self, id: int) -> str:
+    def scan(self, id: int | str) -> str:
         """Scan for nearby networks with a radio. It changes no setting.
+
+        A scan takes a while: an Internet Box 5 Pro took about 20 seconds on 2.4 GHz and 38 on 6 GHz, so this waits up
+        to 2 minutes for the answer. Other requests to the radio may fail meanwhile, e.g. spectrum_info() with HTTP 500.
 
         The answer lists the networks the radio hears, each with its SSID (empty for a hidden network), BSSID, Channel,
         CentreChannel, Bandwidth in MHz, RSSI in dBm, security and Wi-Fi standards. VendorIEs is the raw data each
@@ -573,61 +644,62 @@ class Wifi(APIClient):
         The MCP server leaves it out.
 
         Args:
-            id (int): radio number, as in the radio's name "wifi{id}_bcm". Which band a radio serves differs between
-                routers: OperatingFrequencyBand in radio(id) shows it.
+            id (int | str): radio number or name: see radio().
 
         Returns:
             str: response content, e.g. {"status": [{"SSID": "Neighbour", "BSSID": "...", "Channel": 1, ...}]}
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/wifi{id}_bcm:scan", data)
+        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:scan", data, timeout=SCAN_TIMEOUT)
 
     @write
-    def power(self, id: int, power: Literal[0, 25, 50, 75, 100]) -> str:
+    def power(self, id: int | str, power: Literal[0, 25, 50, 75, 100]) -> str:
         """Set Wi-Fi power level
             For Duel band/tri band models, setting 1 radio may set the others to the same level as well.
             Use the radio method to check the supported power levels for each radio.
 
+            The request also sets PersistentEnable, the radio's on switch, to true: use it only on radios that are on
+            (RadioStatus "Up" in radio()).
+
         Args:
-            id (int): radio number, as in the radio's name "wifi{id}_bcm". Which band a radio serves differs between
-                routers: OperatingFrequencyBand in radio(id) shows it.
+            id (int | str): radio number or name: see radio().
             power (int): Wi-Fi power level (0-100)
 
         Returns:
             str: response content
 
         """
-        data = {"parameters": {"mibs": {"wlanradio": {f"wifi{id}_bcm": {"PersistentEnable": True, "TransmitPower": power}}}}}
+        data = {"parameters": {"mibs": {"wlanradio": {_radio_interface(id): {"PersistentEnable": True, "TransmitPower": power}}}}}
         return self.post("/sysbus/NeMo/Intf/lan:setWLANConfig", data)
 
-    def latest_power(self, id: int) -> str:
+    def latest_power(self, id: int | str) -> str:
         """Get latest Wi-Fi power for a radio
 
+        A radio that's off answers with an error (seen on an Internet Box 5 Pro).
+
         Args:
-            id (int): radio number, as in the radio's name "wifi{id}_bcm". Which band a radio serves differs between
-                routers: OperatingFrequencyBand in radio(id) shows it.
+            id (int | str): radio number or name: see radio().
 
         Returns:
             str: response content
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/wifi{id}_bcm:getLatestPower", data)
+        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:getLatestPower", data)
 
-    def per_antenna_rssi(self, id: int) -> str:
+    def per_antenna_rssi(self, id: int | str) -> str:
         """Get per-antenna RSSI for a radio
 
         Args:
-            id (int): radio number, as in the radio's name "wifi{id}_bcm". Which band a radio serves differs between
-                routers: OperatingFrequencyBand in radio(id) shows it.
+            id (int | str): radio number or name: see radio().
 
         Returns:
             str: response content
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/wifi{id}_bcm:getPerAntennaRssi", data)
+        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:getPerAntennaRssi", data)
 
     def station_stats(self, id: int | str) -> str:
         """The devices an access point has seen, and their traffic and signal since they last joined.
@@ -637,10 +709,11 @@ class Wifi(APIClient):
         have left, if any (seen on an Internet Box 4).
 
         Args:
-            id (int | str): access point number, as in its name "wl{id}", or its whole name, e.g. "wlguest2" for a
-                guest Wi-Fi. The names are under "wlanvap" in lan.mibs() (the home Wi-Fi's, e.g. wl0 and wl1) and in
-                guest_mibs() (the guest Wi-Fi's). Which band an access point serves differs between routers: in
-                lan.mibs(), "base" lists its radio (LLIntf) and "wlanradio" the radio's OperatingFrequencyBand.
+            id (int | str): access point number, as in its name "wl{id}" on an Internet Box 4, or its whole name, e.g.
+                "wlguest2" for a guest Wi-Fi, or "vap5g0priv" on an Internet Box 5 Pro. The names are under "wlanvap"
+                in lan.mibs() (the home Wi-Fi's) and in guest_mibs() (the guest Wi-Fi's). Which band an access point
+                serves differs between routers: in lan.mibs(), "base" lists its radio (LLIntf) and "wlanradio" the
+                radio's OperatingFrequencyBand.
 
         Returns:
             str: response content

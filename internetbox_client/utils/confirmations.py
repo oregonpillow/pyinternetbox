@@ -24,6 +24,14 @@ QUESTIONS: dict[tuple[str, str], tuple[str, Callable[[Mapping[str, object]], boo
         lambda args: True,
     ),
     ("wifi", "set_guest_enabled"): ("Turn off the guest Wi-Fi? Devices on it will lose their connection.", lambda args: not args["enable"]),
+    ("wifi", "set_band_enabled"): (
+        "Turn off this Wi-Fi band? Its devices move to another band, or lose their connection if they can't.",
+        lambda args: not args["enable"],
+    ),
+    ("wifi", "set_wps_enabled"): (
+        "Turn WPS on or off? The router restarts its Wi-Fi: wireless devices lose their connection for a few seconds.",
+        lambda args: True,
+    ),
     ("wifi", "set_channel"): (
         "Change the Wi-Fi channel? Devices on this band lose their connection for a moment, and for about a minute on 5 GHz "
         "channels 52 to 112, where the router first listens for radar.",

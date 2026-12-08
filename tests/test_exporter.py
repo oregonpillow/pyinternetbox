@@ -328,6 +328,26 @@ class TestDeviceMetrics:
         assert sum(1 for k in samples if k.startswith("internetbox_device_wifi_downlink_rate_kbps")) == 1
 
 
+def test_temperatures_below_absolute_zero_are_left_out() -> None:
+    client = _client()
+    # Shape of Temperature/Sensor:get on an Internet Box 5 Pro with its 2.4 GHz radio off, shortened.
+    client.temperature.sensor.return_value = json.dumps(
+        {
+            "status": {
+                "cpu": {"Enable": True, "Status": "Enabled", "Value": 50},
+                "rad2g0": {"Enable": True, "Status": "Enabled", "Value": -274},
+                "rad6g0": {"Enable": True, "Status": "Enabled", "Value": 53},
+            }
+        }
+    )
+    col = _collector(client, "collect_temperature")
+    col._run_callbacks()
+    assert _samples(col) == {
+        'internetbox_temperature_celsius{sensor="cpu",status="Enabled"}': 50,
+        'internetbox_temperature_celsius{sensor="rad6g0",status="Enabled"}': 53,
+    }
+
+
 def test_uptime() -> None:
     client = _client()
     client.devices.info.return_value = json.dumps({"status": {"Manufacturer": "Arcadyan", "UpTime": 220096, "NumberOfReboots": 1}})
@@ -395,6 +415,20 @@ _NETDEV = {
 }
 
 
+def _router_error(status_code: int, errors: list[dict]) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = json.dumps({"status": None, "errors": errors}).encode()
+    return requests.HTTPError(f"{status_code} Error", response=response)
+
+
+# An Internet Box 5 Pro's answer for an access point that's off, e.g. to getNetDevStats.
+_NOT_BOUND = [
+    {"error": 196618, "description": "Intf not bound to any NetDev.Link", "info": "vap2g0priv"},
+    {"error": 196639, "description": "Function execution failed", "info": "getNetDevStats"},
+]
+
+
 def test_wan_packet_counters() -> None:
     client = _client()
     client.sysbus.net_dev_stats.return_value = json.dumps({"status": _NETDEV})
@@ -415,23 +449,181 @@ def test_wan_packet_counters() -> None:
     }
 
 
+def test_wan_traffic_without_fiber() -> None:
+    """An Internet Box 5 Pro without a fiber connection has no counters for veip0."""
+    client = _client()
+    client.sysbus.net_dev_stats.side_effect = _router_error(404, [{**_NOT_BOUND[0], "info": "veip0"}, _NOT_BOUND[1]])
+    col = _collector(client, "collect_wan_traffic")
+    col._run_callbacks()
+    assert _samples(col) == {}
+    assert 'internetbox_exporter_collector_success{collector="wan_traffic"} 1.0' in _metrics_text(col)
+
+
+# wifi._access_points() on an Internet Box 4 and an Internet Box 5 Pro: the Wi-Fi's and the guest Wi-Fi's access
+# points, shortened.
+_IB4_ACCESS_POINTS = (
+    {"wl0": {"Band": "5GHz", "Radio": "wifi0_bcm"}, "wl1": {"Band": "2.4GHz", "Radio": "wifi1_bcm"}},
+    {"wlguest2": {"Band": "2.4GHz", "Radio": "wifi1_bcm"}},
+)
+_IB5_PRO_ACCESS_POINTS = (
+    {
+        "vap2g0priv": {"Band": "2.4GHz", "Radio": "rad2g0"},
+        "vap5g0priv": {"Band": "5GHz", "Radio": "rad5g0"},
+        "vap6g0priv": {"Band": "6GHz", "Radio": "rad6g0"},
+    },
+    {"vap2g0guest": {"Band": "2.4GHz", "Radio": "rad2g0"}},
+)
+
+
 def test_wifi_packet_counters() -> None:
     client = _client()
-    client.wifi.radio.side_effect = lambda id: json.dumps({"status": {"OperatingFrequencyBand": ["5GHz", "2.4GHz"][id]}})
+    client.wifi._access_points.return_value = _IB4_ACCESS_POINTS
     client.sysbus.net_dev_stats.return_value = json.dumps({"status": _NETDEV})
     col = _collector(client, "collect_wifi_traffic")
     col._run_callbacks()
     samples = _samples(col)
     assert samples['internetbox_wifi_tx_errors_total{band="2.4GHz",interface="wl1",radio_id="1"}'] == 1184
     assert samples['internetbox_wifi_rx_dropped_total{band="5GHz",interface="wl0",radio_id="0"}'] == 2
+    assert not any("wlguest2" in sample for sample in samples)
+
+
+def test_wifi_traffic_leaves_out_access_points_that_are_off() -> None:
+    """An Internet Box 5 Pro has no counters for an access point that's off. The radio_id is the radio's name."""
+    client = _client()
+    client.wifi._access_points.return_value = _IB5_PRO_ACCESS_POINTS
+
+    def net_dev_stats(name: str) -> str:
+        if name != "vap6g0priv":
+            raise _router_error(404, _NOT_BOUND)
+        return json.dumps({"status": _NETDEV})
+
+    client.sysbus.net_dev_stats.side_effect = net_dev_stats
+    col = _collector(client, "collect_wifi_traffic", "collect_wifi_guest_traffic")
+    col._run_callbacks()
+    samples = _samples(col)
+    assert {sample.split("{")[1] for sample in samples} == {'band="6GHz",interface="vap6g0priv",radio_id="rad6g0"}'}
+    assert 'internetbox_exporter_collector_success{collector="wifi_guest_traffic"} 1.0' in _metrics_text(col)
+    assert 'internetbox_exporter_collector_success{collector="wifi_traffic"} 1.0' in _metrics_text(col)
+
+
+def test_wifi_traffic_fails_on_other_errors() -> None:
+    client = _client()
+    client.wifi._access_points.return_value = _IB5_PRO_ACCESS_POINTS
+    client.sysbus.net_dev_stats.side_effect = _router_error(500, [{"error": 65539, "description": "Unknown system error"}])
+    col = _collector(client, "collect_wifi_traffic")
+    col._run_callbacks()
+    assert 'internetbox_exporter_collector_success{collector="wifi_traffic"} 0.0' in _metrics_text(col)
+
+
+class TestWifiRadioMetrics:
+    @staticmethod
+    def _client(access_points: tuple[dict, dict], up: set[str]) -> MagicMock:
+        """A router whose radios in up are on. Radios that are off answer getLatestPower and getSpectrumInfo with an
+        error, like an Internet Box 5 Pro's."""
+        client = _client()
+        client.wifi._access_points.return_value = access_points
+        radios = {s["Radio"]: s["Band"] for found in access_points for s in found.values()}
+
+        def radio(name: str) -> str:
+            # Shape of NeMo/Intf/<radio>:get, shortened.
+            status = "Up" if name in up else "Down"
+            return json.dumps(
+                {
+                    "status": {
+                        "Name": name,
+                        "RadioStatus": status,
+                        "OperatingFrequencyBand": radios[name],
+                        "Noise": -86,
+                        "Channel": 53,
+                        "ChannelLoad": 4,
+                        "Interference": 2,
+                    }
+                }
+            )
+
+        def if_up(answer: dict) -> object:
+            def read(name: str) -> str:
+                if name not in up:
+                    raise _router_error(500, [{"error": 65539, "description": "Unknown system error", "info": "WiFi.Radio.wifi2"}])
+                return json.dumps(answer)
+
+            return read
+
+        client.wifi.radio.side_effect = radio
+        client.wifi.latest_power.side_effect = if_up({"status": {"Antenna 0": 18.0, "Antenna 1": 17.5}})
+        # Shape of an Internet Box 5 Pro's NeMo/Intf/<radio>:getSpectrumInfo entry: an Internet Box 4's also has
+        # isBanned and Bonus.
+        channel = {"bandwidth": "20MHz", "channel": 1, "noiselevel": -92, "accesspoints": 0, "ourUsage": 0, "availability": 100}
+        client.wifi.spectrum_info.side_effect = if_up({"status": [channel]})
+        return client
+
+    def _collect(self, access_points: tuple[dict, dict], up: set[str]) -> tuple[dict[str, float], str]:
+        client = self._client(access_points, up)
+        col = _collector(client, "collect_wifi_signal", "collect_wifi_radio", "collect_wifi_spectrum")
+        col._run_callbacks()
+        return _samples(col), _metrics_text(col)
+
+    def test_internet_box_4_radios_by_number(self) -> None:
+        samples, _ = self._collect(_IB4_ACCESS_POINTS, {"wifi0_bcm", "wifi1_bcm"})
+        assert samples['internetbox_wifi_status{band="5GHz",name="wifi0_bcm",radio_id="0"}'] == 1
+        assert samples['internetbox_wifi_status{band="2.4GHz",name="wifi1_bcm",radio_id="1"}'] == 1
+        assert samples['internetbox_wifi_signal_dbm{antenna="Antenna 1",band="2.4GHz",radio_id="1"}'] == 17.5
+        assert sum(1 for sample in samples if sample.startswith("internetbox_wifi_spectrum_availability")) == 2
+
+    def test_internet_box_5_pro_radios_by_name(self) -> None:
+        """Every radio's settings, and the signal and spectrum of those that are on."""
+        samples, text = self._collect(_IB5_PRO_ACCESS_POINTS, {"rad6g0"})
+        assert {sample: value for sample, value in samples.items() if sample.startswith("internetbox_wifi_status")} == {
+            'internetbox_wifi_status{band="2.4GHz",name="rad2g0",radio_id="rad2g0"}': 0,
+            'internetbox_wifi_status{band="5GHz",name="rad5g0",radio_id="rad5g0"}': 0,
+            'internetbox_wifi_status{band="6GHz",name="rad6g0",radio_id="rad6g0"}': 1,
+        }
+        assert samples['internetbox_wifi_channel{band="6GHz",name="rad6g0",radio_id="rad6g0"}'] == 53
+        # The radios that are off have only their settings.
+        assert {sample.split("{")[0] for sample in samples if 'radio_id="rad6g0"' not in sample} == {
+            "internetbox_wifi_status",
+            "internetbox_wifi_channel",
+            "internetbox_wifi_noise_dbm",
+            "internetbox_wifi_channel_load",
+            "internetbox_wifi_interference",
+        }
+        labels = 'band="6GHz",bandwidth="20MHz",channel="1",isBanned="",radio_id="rad6g0"'
+        assert samples[f"internetbox_wifi_spectrum_availability{{{labels}}}"] == 100
+        for collector in ("wifi_signal", "wifi_radio", "wifi_spectrum"):
+            assert f'internetbox_exporter_collector_success{{collector="{collector}"}} 1.0' in text
+
+    @pytest.mark.parametrize(
+        "collector,call",
+        [
+            ("collect_wifi_signal", "wifi.latest_power"),
+            ("collect_wifi_radio", "wifi.radio"),
+            ("collect_wifi_spectrum", "wifi.spectrum_info"),
+        ],
+    )
+    def test_radios_found_again_after_an_error(self, collector: str, call: str) -> None:
+        client = self._client(_IB4_ACCESS_POINTS, {"wifi0_bcm", "wifi1_bcm"})
+        col = _collector(client, collector)
+        col._run_callbacks()
+        operator.attrgetter(call)(client).side_effect = requests.HTTPError("404 Client Error")
+        col._run_callbacks()
+        assert client.wifi._access_points.call_count == 1
+        col._run_callbacks()
+        assert client.wifi._access_points.call_count == 2
+
+    @pytest.mark.parametrize("collector", ["collect_wifi_signal", "collect_wifi_spectrum"])
+    def test_errors_of_radios_that_are_on_fail(self, collector: str) -> None:
+        client = self._client(_IB5_PRO_ACCESS_POINTS, {"rad6g0"})
+        client.wifi.radio.side_effect = lambda name: json.dumps({"status": {"Name": name, "RadioStatus": "Up"}})
+        col = _collector(client, collector)
+        col._run_callbacks()
+        assert f'internetbox_exporter_collector_success{{collector="{collector.removeprefix("collect_")}"}} 0.0' in _metrics_text(col)
 
 
 class TestWifiAccessPointMetrics:
     @staticmethod
     def _client() -> MagicMock:
         client = _client()
-        # wifi._access_points() on an Internet Box 4: the Wi-Fi's and the guest Wi-Fi's access points, shortened.
-        client.wifi._access_points.return_value = ({"wl0": {"Band": "5GHz"}, "wl1": {"Band": "2.4GHz"}}, {"wlguest2": {"Band": "2.4GHz"}})
+        client.wifi._access_points.return_value = _IB4_ACCESS_POINTS
         client.sysbus.net_dev_stats.side_effect = lambda name: json.dumps({"status": {**_NETDEV, "RxBytes": len(name)}})
         # Shape of NeMo/Intf/<access point>/AssociationCount:get on an Internet Box 4.
         counts = {"Success": 23, "Fail": 19, "FailSecurity": 0, "Disconnect": 22, "FastReconnects": 7, "ResetCounters": False}
@@ -472,6 +664,7 @@ class TestWifiAccessPointMetrics:
     @pytest.mark.parametrize(
         "collector,call",
         [
+            ("collect_wifi_traffic", "sysbus.net_dev_stats"),
             ("collect_wifi_guest_traffic", "sysbus.net_dev_stats"),
             ("collect_wifi_associations", "wifi.association_counts"),
             ("collect_wifi_stations", "wifi.station_stats"),
@@ -633,11 +826,11 @@ class TestDynDNS:
         assert self._collect({**self.HOST, "enable": False, "status": "DISABLED"}) == {}
 
 
-@pytest.mark.parametrize("status,synchronized", [("Synchronized", 1), ("Unsynchronized", 0), ("Error_FailedToSynchronize", 0)])
+@pytest.mark.parametrize("status,synchronized", [("Synchronized", 1), ("Unsynchronized", 0), ("Disabled", 0)])
 def test_time_synchronized(status: str, synchronized: int) -> None:
     client = _client()
-    # Shape of Time:get on an Internet Box 4, shortened.
-    client.sysbus.time_status.return_value = json.dumps({"status": {"Enable": True, "Status": status, "SyncMode": "openntpd"}})
+    # Shape of Time:getStatus on an Internet Box 4. An Internet Box 5 Pro without an internet connection answered "Disabled".
+    client.sysbus.time_status.return_value = json.dumps({"status": None, "data": {"status": status}})
     col = _collector(client, "collect_time")
     col._run_callbacks()
     assert _samples(col) == {"internetbox_time_synchronized": synchronized}

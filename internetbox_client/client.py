@@ -6,7 +6,7 @@ from types import TracebackType
 from typing import Any
 
 from internetbox_client.resources import *  # noqa: F403
-from internetbox_client.utils.APIClient import SessionManager
+from internetbox_client.utils.APIClient import SessionManager, resolve_timeout
 
 
 class InternetBoxClient:
@@ -20,11 +20,22 @@ class InternetBoxClient:
             print(client.vpn.status())
 
     Connection parameters fall back to the ``IB_HOSTNAME``, ``IB_PASSWORD``,
-    and ``IB_USERNAME`` environment variables when not provided explicitly.
+    ``IB_USERNAME``, ``IB_SSL_VERIFY`` and ``IB_TIMEOUT`` environment variables
+    when not provided explicitly.
+
+    ``timeout`` is the seconds to wait for each answer from the router, 30 by
+    default; connecting keeps its 5 s limit. A ``(connect, read)`` pair sets
+    both, as in requests. Wi-Fi scans, backups and restores keep their own,
+    longer limits.
     """
 
     def __init__(
-        self, hostname: str | None = None, password: str | None = None, username: str | None = None, ssl_verify: bool | None = None
+        self,
+        hostname: str | None = None,
+        password: str | None = None,
+        username: str | None = None,
+        ssl_verify: bool | None = None,
+        timeout: float | tuple[float, float] | None = None,
     ) -> None:
         kwargs: dict[str, Any] = {}
         if hostname is not None:
@@ -35,6 +46,8 @@ class InternetBoxClient:
             kwargs["username"] = username
         if ssl_verify is not None:
             kwargs["ssl_verify"] = ssl_verify
+        if (resolved := resolve_timeout(timeout)) is not None:
+            kwargs["timeout"] = resolved
         self._sm = SessionManager(**kwargs)
 
         self.devices = Devices(session_manager=self._sm)

@@ -15,17 +15,17 @@ class Sysbus(APIClient):
         return self.post("/sysbus/Time:getTime", data)
 
     def time_status(self) -> str:
-        """Get the clock's settings and whether it's synchronized with its time servers (NTP).
+        """Whether the clock is synchronized with its time servers (NTP).
 
-        "Status" is "Synchronized" once the router has set its clock from a time server (seen on an Internet Box 4).
+        "status" is "Synchronized" once the router has set its clock from a time server (seen on an Internet Box 4). An
+        Internet Box 5 Pro without an internet connection answered "Disabled".
 
         Returns:
-            str: response content, e.g. {"status": {"Enable": true, "Status": "Synchronized", "NTPServer1": ...,
-                "SyncMode": "openntpd", ...}}
+            str: response content, e.g. {"status": null, "data": {"status": "Synchronized"}}
 
         """
         data = {"parameters": {}}
-        return self.post("/sysbus/Time:get", data)
+        return self.post("/sysbus/Time:getStatus", data)
 
     def mibs(self, flag: str = "(dslline || sfp || eth || gpon) && wan") -> str:
         """Get all MIBs

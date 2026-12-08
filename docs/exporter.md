@@ -48,13 +48,13 @@ The router exposes several traffic figures that look similar but measure differe
 **router's point of view**: `rx` is what the router _received_ on that interface, `tx` is what it _sent_. The per-device
 totals are the exception: their `rx`/`tx` are from the **device's point of view**.
 
-| Metric                                                                                    | Interface                                                  | What it counts                                                                                                                 | `rx` means                               | `tx` means                                 | Type                                  | Includes wired devices  | Includes traffic between home devices |
-| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | ------------------------------------------ | ------------------------------------- | ----------------------- | ------------------------------------- |
-| `internetbox_wan_rx_bytes_total` / `internetbox_wan_tx_bytes_total`                       | `veip0` (XGS-PON fibre, WAN)                               | All traffic between your home and the internet, from every device                                                              | **Downloaded** from the internet         | **Uploaded** to the internet               | Counter (bytes since router boot)     | ✅                      | ❌                                    |
-| `internetbox_wifi_rx_bytes_total` / `internetbox_wifi_tx_bytes_total`                     | `wl0` (5 GHz), `wl1` (2.4 GHz)                             | All traffic over the Wi-Fi on each band, to the internet _and_ to other devices at home. The guest Wi-Fi's has its own metrics | Sent **by Wi-Fi devices** (their upload) | Sent **to Wi-Fi devices** (their download) | Counter (bytes since router boot)     | ❌                      | ✅ (Wi-Fi devices only)               |
-| `internetbox_wifi_guest_rx_bytes_total` / `internetbox_wifi_guest_tx_bytes_total`         | The guest Wi-Fi's access points, e.g. `wlguest2` (2.4 GHz) | All traffic over the guest Wi-Fi                                                                                               | Sent **by guest Wi-Fi devices**          | Sent **to guest Wi-Fi devices**            | Counter (bytes)                       | ❌                      | –                                     |
-| `internetbox_device_rx_bandwidth_last{day,week,month}_bytes` / `…_tx_…`                   | Per device (router device list)                            | The router's own per-device usage over a **rolling** window (last 24 h / 7 d / 30 d), recalculated about every 10 minutes      | **Downloaded** by the device             | **Uploaded** by the device                 | Gauge (rolling total, goes up & down) | ❌ (Wi-Fi devices only) | ❓ not verified                       |
-| `internetbox_veip_downstream_curr_rate_kbps` / `internetbox_veip_upstream_curr_rate_kbps` | `veip0` (XGS-PON fibre, WAN)                               | The **link speed** the fibre connection is synced at (capacity), not traffic. Constant unless the link resyncs                 | –                                        | –                                          | Gauge (kbps)                          | –                       | –                                     |
+| Metric                                                                                    | Interface                                                                  | What it counts                                                                                                                 | `rx` means                               | `tx` means                                 | Type                                  | Includes wired devices  | Includes traffic between home devices |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | ------------------------------------------ | ------------------------------------- | ----------------------- | ------------------------------------- |
+| `internetbox_wan_rx_bytes_total` / `internetbox_wan_tx_bytes_total`                       | `veip0` (XGS-PON fibre, WAN)                                               | All traffic between your home and the internet, from every device                                                              | **Downloaded** from the internet         | **Uploaded** to the internet               | Counter (bytes since router boot)     | ✅                      | ❌                                    |
+| `internetbox_wifi_rx_bytes_total` / `internetbox_wifi_tx_bytes_total`                     | `wl0` (5 GHz), `wl1` (2.4 GHz); `vap6g0priv` etc. on an Internet Box 5 Pro | All traffic over the Wi-Fi on each band, to the internet _and_ to other devices at home. The guest Wi-Fi's has its own metrics | Sent **by Wi-Fi devices** (their upload) | Sent **to Wi-Fi devices** (their download) | Counter (bytes since router boot)     | ❌                      | ✅ (Wi-Fi devices only)               |
+| `internetbox_wifi_guest_rx_bytes_total` / `internetbox_wifi_guest_tx_bytes_total`         | The guest Wi-Fi's access points, e.g. `wlguest2` (2.4 GHz)                 | All traffic over the guest Wi-Fi                                                                                               | Sent **by guest Wi-Fi devices**          | Sent **to guest Wi-Fi devices**            | Counter (bytes)                       | ❌                      | –                                     |
+| `internetbox_device_rx_bandwidth_last{day,week,month}_bytes` / `…_tx_…`                   | Per device (router device list)                                            | The router's own per-device usage over a **rolling** window (last 24 h / 7 d / 30 d), recalculated about every 10 minutes      | **Downloaded** by the device             | **Uploaded** by the device                 | Gauge (rolling total, goes up & down) | ❌ (Wi-Fi devices only) | ❓ not verified                       |
+| `internetbox_veip_downstream_curr_rate_kbps` / `internetbox_veip_upstream_curr_rate_kbps` | `veip0` (XGS-PON fibre, WAN)                                               | The **link speed** the fibre connection is synced at (capacity), not traffic. Constant unless the link resyncs                 | –                                        | –                                          | Gauge (kbps)                          | –                       | –                                     |
 
 Notes:
 
@@ -70,6 +70,8 @@ Notes:
   `bytes` in their metrics' names with `packets`, `errors` (packets with errors, or that failed to send) or `dropped`,
   e.g. `internetbox_wan_rx_dropped_total` or `internetbox_wifi_tx_errors_total`.
 - The guest Wi-Fi's traffic isn't in the Wi-Fi metrics. The internet traffic includes it.
+- An Internet Box 5 Pro has no traffic metrics for an access point that's off, e.g. the guest Wi-Fi's while it's off,
+  nor for `veip0` without a fiber connection. An Internet Box 4 keeps counting them.
 - The per-device rolling totals are only reported for Wi-Fi devices, the guest Wi-Fi's included. Their `rx` is what the
   device downloaded: it matches the `RxBytes` of the device's event log (`ibox events log <mac>`), which is what the
   access point sent to the device. The three totals change together, about every 10 minutes (sometimes 20), and can run
@@ -123,7 +125,8 @@ are counters that count since the router last booted.
   4 counted none over 2.5 days, so this is untested with real drops.
 - **"How much memory does the router use?"** →
   `internetbox_memory_total_bytes - internetbox_memory_free_bytes - internetbox_memory_buffered_bytes - internetbox_memory_cached_bytes`.
-- `ibox sysbus time-status` shows the time servers and more about the clock.
+- An Internet Box 5 Pro without an internet connection had `internetbox_time_synchronized` 0: its clock's status was
+  `Disabled` (`ibox sysbus time-status`).
 
 ## Device metrics
 
@@ -137,6 +140,24 @@ are counters that count since the router last booted.
 - **"Is the printer offline?"** → `internetbox_device_active{Name="printer"} == 0`.
 - Devices behind a switch count on the port the switch is plugged into.
 - `band` is e.g. `5GHz`, and `standard` the Wi-Fi standard the device uses, e.g. `ax` for Wi-Fi 6.
+
+## Wi-Fi radio metrics
+
+Each Wi-Fi radio's settings and what it hears. `radio_id` is the radio's number on an Internet Box 4: `0` (5 GHz) or
+`1` (2.4 GHz). On an Internet Box 5 Pro, it's the radio's name, e.g. `rad6g0`. `band` is e.g. `5GHz`.
+
+| Metric                                                                           | Labels                                                 | What it shows                                                                             |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `internetbox_wifi_status`                                                        | `name`, `radio_id`, `band`                             | 1 while the radio is on, 0 while it's off                                                 |
+| `internetbox_wifi_channel`                                                       | `name`, `radio_id`, `band`                             | The radio's channel                                                                       |
+| `internetbox_wifi_noise_dbm`                                                     | `name`, `radio_id`, `band`                             | The noise level, in dBm                                                                   |
+| `internetbox_wifi_channel_load` / `internetbox_wifi_interference`                | `name`, `radio_id`, `band`                             | The channel's load and interference, in %                                                 |
+| `internetbox_wifi_signal_dbm`                                                    | `antenna`, `radio_id`, `band`                          | What the router calls each antenna's latest power, in dBm, e.g. 17.5 on an Internet Box 4 |
+| `internetbox_wifi_spectrum_availability` / `internetbox_wifi_spectrum_noise_dbm` | `radio_id`, `band`, `channel`, `bandwidth`, `isBanned` | For each channel the radio can use, its availability in %, and its noise in dBm           |
+
+- **"Is a radio off?"** → `internetbox_wifi_status == 0`.
+- A radio that's off has only its settings: an Internet Box 5 Pro doesn't answer for its power and spectrum.
+- On an Internet Box 5 Pro, `isBanned` is empty, and `bandwidth` is e.g. `20MHz` instead of `20`.
 
 ## Wi-Fi device metrics
 

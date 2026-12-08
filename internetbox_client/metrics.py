@@ -13,17 +13,41 @@ same pattern as the examples already there.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import re
 from typing import TYPE_CHECKING
+
+import requests
 
 from internetbox_client.resources.wifi import _guest_seconds_left
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from internetbox_client import InternetBoxClient
     from internetbox_client.exporter import InternetBoxCollector
 
 logger = logging.getLogger(__name__)
+
+# The router's error for an interface that has no network device: "Intf not bound to any NetDev.Link".
+_NOT_BOUND = 196618
+
+
+def _radio_id(radio: str) -> str:
+    """A radio's radio_id label: the number in an Internet Box 4's radio name, e.g. "0" for "wifi0_bcm", or else the
+    whole name, e.g. "rad5g0" on an Internet Box 5 Pro."""
+    match = re.fullmatch(r"wifi(\d+)_bcm", radio)
+    return match.group(1) if match else radio
+
+
+def _error_codes(error: requests.HTTPError) -> set[int]:
+    """The router's error numbers in a failed answer, e.g. {196618}."""
+    try:
+        return {problem.get("error") for problem in error.response.json()["errors"]}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return set()
 
 
 def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient) -> None:
@@ -214,6 +238,9 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     def collect_temperature(col: InternetBoxCollector) -> None:
         data = json.loads(client.temperature.sensor())
         for sensor_name, sensor in data.get("status", {}).items():
+            # An Internet Box 5 Pro's sensors of radios that are off read -274 °C, below absolute zero.
+            if sensor["Value"] < -273.15:
+                continue
             col.update_gauge(
                 name="internetbox_temperature_celsius",
                 value=sensor["Value"],
@@ -221,26 +248,68 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
                 description="Hardware temperature sensor reading in °C",
             )
 
+    # ── Wi-Fi radios and access points ─────────────────────────────
+    # The Wi-Fi's and the guest Wi-Fi's access points by name, with their band, their radio and whether they're the
+    # guest Wi-Fi's, e.g. {"wl0": ("5GHz", "wifi0_bcm", False), "wlguest2": ("2.4GHz", "wifi1_bcm", True)}. Finding them
+    # reads about 100 KB, so it's done once, and again after a collector that uses them fails.
+    access_points: dict[str, tuple[str, str, bool]] = {}
+
+    def wifi_access_points() -> dict[str, tuple[str, str, bool]]:
+        if not access_points:
+            main, guest = client.wifi._access_points()
+            for found, is_guest in ((main, False), (guest, True)):
+                access_points.update(
+                    {name: (settings.get("Band") or "", settings.get("Radio") or "", is_guest) for name, settings in found.items()}
+                )
+        return access_points
+
+    def wifi_radios() -> dict[str, str]:
+        """The radios the access points use, with their band, e.g. {"wifi0_bcm": "5GHz", "wifi1_bcm": "2.4GHz"}."""
+        return {radio: band for band, radio, _ in wifi_access_points().values() if radio}
+
+    def finds_wifi(collect: Callable[[InternetBoxCollector], None]) -> Callable[[InternetBoxCollector], None]:
+        """Forget the radios and access points when collect fails, so the next run finds them again."""
+
+        @functools.wraps(collect)
+        def collect_or_forget(col: InternetBoxCollector) -> None:
+            try:
+                collect(col)
+            except Exception:
+                access_points.clear()
+                raise
+
+        return collect_or_forget
+
+    def read_radio(read: Callable[[str], str], radio: str) -> dict:
+        """read(radio)'s answer, or {} if the radio is off: the router then answers getLatestPower and getSpectrumInfo
+        with an error (seen on an Internet Box 5 Pro)."""
+        try:
+            return json.loads(read(radio))
+        except requests.HTTPError:
+            if (json.loads(client.wifi.radio(radio)).get("status") or {}).get("RadioStatus") == "Up":
+                raise
+            return {}
+
     # ── Wi-Fi signal strength ───────────────────────────────────────
     @collector.register_collector
+    @finds_wifi
     def collect_wifi_signal(col: InternetBoxCollector) -> None:
-        for radio_id in range(2):
-            data = json.loads(client.wifi.latest_power(radio_id))
-            for antenna, value in data.get("status", {}).items():
+        for radio, band in wifi_radios().items():
+            for antenna, value in (read_radio(client.wifi.latest_power, radio).get("status") or {}).items():
                 col.update_gauge(
                     name="internetbox_wifi_signal_dbm",
                     value=value,
-                    labels={"antenna": antenna, "radio_id": str(radio_id)},
+                    labels={"antenna": antenna, "radio_id": _radio_id(radio), "band": band},
                     description="Wi-Fi signal strength in dBm",
                 )
 
     # ── Wi-Fi radio settings ─────────────────────────────────────────
     @collector.register_collector
+    @finds_wifi
     def collect_wifi_radio(col: InternetBoxCollector) -> None:
-        for radio_id in range(2):
-            data = json.loads(client.wifi.radio(radio_id))
-            status = data.get("status", {})
-            labels = {"name": status["Name"], "radio_id": str(radio_id)}
+        for radio, band in wifi_radios().items():
+            status = json.loads(client.wifi.radio(radio)).get("status", {})
+            labels = {"name": status["Name"], "radio_id": _radio_id(radio), "band": band}
             col.update_gauge(
                 name="internetbox_wifi_noise_dbm", value=status["Noise"], labels=labels, description="Wi-Fi noise level in dBm"
             )
@@ -275,13 +344,15 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
 
     # ── Wi-Fi Spectrum Info ───────────────────────────────────────
     @collector.register_collector
+    @finds_wifi
     def collect_wifi_spectrum(col: InternetBoxCollector) -> None:
-        for radio_id in range(2):
-            data = json.loads(client.wifi.spectrum_info(radio_id))
-            for channel in data.get("status", []):
+        for radio, band in wifi_radios().items():
+            for channel in read_radio(client.wifi.spectrum_info, radio).get("status") or []:
                 labels = {
-                    "radio_id": str(radio_id),
-                    "isBanned": str(channel["isBanned"]),
+                    "radio_id": _radio_id(radio),
+                    "band": band,
+                    # Not sent by an Internet Box 5 Pro.
+                    "isBanned": str(channel.get("isBanned", "")),
                     "bandwidth": str(channel["bandwidth"]),
                     "channel": str(channel["channel"]),
                 }
@@ -634,10 +705,19 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             if field in stats:
                 col.update_counter(name=f"{prefix}_{suffix}", value=stats[field], labels=labels, description=f"{what} {where}")
 
+    def net_dev_stats(interface: str) -> dict:
+        """The interface's traffic counters, or {} while it has no network device. An Internet Box 5 Pro had none for a
+        Wi-Fi access point that's off, nor for veip0 without a fiber connection."""
+        try:
+            return json.loads(client.sysbus.net_dev_stats(interface)).get("status") or {}
+        except requests.HTTPError as error:
+            if _NOT_BOUND in _error_codes(error):
+                return {}
+            raise
+
     @collector.register_collector
     def collect_wan_traffic(col: InternetBoxCollector) -> None:
-        data = json.loads(client.sysbus.net_dev_stats("veip0"))
-        stats = data.get("status", {})
+        stats = net_dev_stats("veip0")
         if not stats:
             return
         labels = {"interface": "veip0"}
@@ -666,15 +746,17 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             description="Internet connection up (1) or down (0), as the web interface shows it",
         )
 
-    # ── Wi-Fi traffic (cumulative counters per radio) ─────────────────
+    # ── Wi-Fi traffic (cumulative counters per access point) ─────────
     @collector.register_collector
+    @finds_wifi
     def collect_wifi_traffic(col: InternetBoxCollector) -> None:
-        for radio_id in range(2):
-            radio = json.loads(client.wifi.radio(radio_id)).get("status", {})
-            stats = json.loads(client.sysbus.net_dev_stats(f"wl{radio_id}")).get("status", {})
+        for name, (band, radio, guest) in wifi_access_points().items():
+            if guest:
+                continue
+            stats = net_dev_stats(name)
             if not stats:
                 continue
-            labels = {"interface": f"wl{radio_id}", "radio_id": str(radio_id), "band": radio.get("OperatingFrequencyBand", "")}
+            labels = {"interface": name, "radio_id": _radio_id(radio), "band": band}
             col.update_counter(
                 name="internetbox_wifi_rx_bytes",
                 value=stats["RxBytes"],
@@ -689,43 +771,29 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
             )
             update_packet_counters(col, "internetbox_wifi", stats, labels, "on this radio since the Internet Box last booted")
 
-    # ── Wi-Fi access points ─────────────────────────────────────────
-    # The Wi-Fi's and the guest Wi-Fi's access points by name, with their band and whether they're the guest Wi-Fi's,
-    # e.g. {"wl0": ("5GHz", False), "wlguest2": ("2.4GHz", True)}. Finding them reads about 100 KB, so it's done once,
-    # and again after a collector that uses them fails.
-    access_points: dict[str, tuple[str, bool]] = {}
-
-    def wifi_access_points() -> dict[str, tuple[str, bool]]:
-        if not access_points:
-            main, guest = client.wifi._access_points()
-            access_points.update({name: (settings.get("Band") or "", False) for name, settings in main.items()})
-            access_points.update({name: (settings.get("Band") or "", True) for name, settings in guest.items()})
-        return access_points
-
     @collector.register_collector
+    @finds_wifi
     def collect_wifi_guest_traffic(col: InternetBoxCollector) -> None:
-        try:
-            for name, (band, guest) in wifi_access_points().items():
-                if not guest:
-                    continue
-                stats = json.loads(client.sysbus.net_dev_stats(name)).get("status", {})
-                labels = {"interface": name, "band": band}
-                col.update_counter(
-                    name="internetbox_wifi_guest_rx_bytes",
-                    value=stats["RxBytes"],
-                    labels=labels,
-                    description="Total bytes received from guest Wi-Fi devices on this access point",
-                )
-                col.update_counter(
-                    name="internetbox_wifi_guest_tx_bytes",
-                    value=stats["TxBytes"],
-                    labels=labels,
-                    description="Total bytes sent to guest Wi-Fi devices on this access point",
-                )
-                update_packet_counters(col, "internetbox_wifi_guest", stats, labels, "on this guest Wi-Fi access point")
-        except Exception:
-            access_points.clear()
-            raise
+        for name, (band, _, guest) in wifi_access_points().items():
+            if not guest:
+                continue
+            stats = net_dev_stats(name)
+            if not stats:
+                continue
+            labels = {"interface": name, "band": band}
+            col.update_counter(
+                name="internetbox_wifi_guest_rx_bytes",
+                value=stats["RxBytes"],
+                labels=labels,
+                description="Total bytes received from guest Wi-Fi devices on this access point",
+            )
+            col.update_counter(
+                name="internetbox_wifi_guest_tx_bytes",
+                value=stats["TxBytes"],
+                labels=labels,
+                description="Total bytes sent to guest Wi-Fi devices on this access point",
+            )
+            update_packet_counters(col, "internetbox_wifi_guest", stats, labels, "on this guest Wi-Fi access point")
 
     association_counts = {
         "Success": ("internetbox_wifi_association_successes", "Times a device joined this Wi-Fi access point"),
@@ -739,18 +807,13 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     }
 
     @collector.register_collector
+    @finds_wifi
     def collect_wifi_associations(col: InternetBoxCollector) -> None:
-        try:
-            for name, (band, _) in wifi_access_points().items():
-                counts = json.loads(client.wifi.association_counts(name)).get("status", {})
-                for field, (metric, description) in association_counts.items():
-                    if field in counts:
-                        col.update_counter(
-                            name=metric, value=counts[field], labels={"interface": name, "band": band}, description=description
-                        )
-        except Exception:
-            access_points.clear()
-            raise
+        for name, (band, _, _) in wifi_access_points().items():
+            counts = json.loads(client.wifi.association_counts(name)).get("status", {})
+            for field, (metric, description) in association_counts.items():
+                if field in counts:
+                    col.update_counter(name=metric, value=counts[field], labels={"interface": name, "band": band}, description=description)
 
     # ── Wi-Fi devices, per access point ─────────────────────────────
     station_counts = {
@@ -769,30 +832,27 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     }
 
     @collector.register_collector
+    @finds_wifi
     def collect_wifi_stations(col: InternetBoxCollector) -> None:
-        try:
-            for name, (band, _) in wifi_access_points().items():
-                for station in json.loads(client.wifi.station_stats(name)).get("status") or []:
-                    # The list keeps devices that left, with the counts of their last connection.
-                    if not station.get("Active"):
-                        continue
-                    mac = station.get("MACAddress", "")
-                    labels = {"interface": name, "band": band, "MAC": mac, "Name": device_names.get(mac, "")}
-                    for field, (suffix, description) in station_counts.items():
-                        if field in station:
-                            col.update_counter(
-                                name=f"internetbox_wifi_station_{suffix}", value=station[field], labels=labels, description=description
-                            )
-                    if "ConnectionDuration" in station:
-                        col.update_gauge(
-                            name="internetbox_wifi_station_connected_seconds",
-                            value=station["ConnectionDuration"],
-                            labels=labels,
-                            description="Seconds since the device joined this access point",
+        for name, (band, _, _) in wifi_access_points().items():
+            for station in json.loads(client.wifi.station_stats(name)).get("status") or []:
+                # The list keeps devices that left, with the counts of their last connection.
+                if not station.get("Active"):
+                    continue
+                mac = station.get("MACAddress", "")
+                labels = {"interface": name, "band": band, "MAC": mac, "Name": device_names.get(mac, "")}
+                for field, (suffix, description) in station_counts.items():
+                    if field in station:
+                        col.update_counter(
+                            name=f"internetbox_wifi_station_{suffix}", value=station[field], labels=labels, description=description
                         )
-        except Exception:
-            access_points.clear()
-            raise
+                if "ConnectionDuration" in station:
+                    col.update_gauge(
+                        name="internetbox_wifi_station_connected_seconds",
+                        value=station["ConnectionDuration"],
+                        labels=labels,
+                        description="Seconds since the device joined this access point",
+                    )
 
     # ── DynDNS ───────────────────────────────────────────
     @collector.register_collector
@@ -810,11 +870,11 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     # ── Clock ───────────────────────────────────────────
     @collector.register_collector
     def collect_time(col: InternetBoxCollector) -> None:
-        status = json.loads(client.sysbus.time_status()).get("status", {})
-        if "Status" in status:
+        status = (json.loads(client.sysbus.time_status()).get("data") or {}).get("status")
+        if status:
             col.update_gauge(
                 name="internetbox_time_synchronized",
-                value=1 if status["Status"] == "Synchronized" else 0,
+                value=1 if status == "Synchronized" else 0,
                 labels=None,
                 description="Router's clock synchronized with its time servers (1) or not (0)",
             )

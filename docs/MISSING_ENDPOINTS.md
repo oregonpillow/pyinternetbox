@@ -41,7 +41,8 @@ Each of these changes the internet connection or the home network for every devi
 
 - 🌐 Whether the Wi-Fi bands share their name, password and visibility → `NMC.Wifi:set` (`ConfigurationMode`). `wifi.summary()` shows it as `bands_share_settings`, and `wifi.set_enabled()` keeps it as it is.
 - 🌐 One device's details → `Devices.Device.{id}:get`. `devices.get()` and `summary()` have every device's, and `lan.ethernet_port()` uses it for the Ethernet ports.
-- Wi-Fi 7 MLO on or off → `SSW.DataElements.Network.APMLDTemplate.{id}:set` (`MLOEnable`)
+- Wi-Fi 7 MLO on or off. An Internet Box 5 Pro with firmware 15.21.34 refuses `MLOEnable` to the admin account ("Permission denied") on `SSW.DataElements.Network`, `SSW.DataElements.Network.APMLDTemplate.{id}` and `SSW.DataElements.Network.SSID.{id}`. It accepts `DisableMLO` on `NMC.Wifi.Vendor.BCM`, but multi-link stayed on for a minute after (`MLDStatus` `Ready`); untested across a Wi-Fi restart.
+- WPS pairing with a device's PIN → `NMC.Wifi:startPairing` (`clientPIN`), on an Internet Box 5 Pro with firmware 15.21.34. It accepted any value, even `abcd`, and showed no pairing (`PairingStatus` stayed `Idle`, unlike with the WPS button), so whether it works needs a device that pairs by PIN, e.g. a printer. The internetbox4's `startPairing` takes no PIN.
 - Turning a static route on or off → `NMC.LAN.IPv4Route.{id}:set` (`Enable`). The web interface can't either.
 - The DHCP and DHCPv6 MIBs → `NeMo.Intf.data:getMIBs` (mibs `dhcp`, `dhcpv6`), and the list of the router's interfaces → `NeMo.Intf.lo:getIntfs` (traverse `all`). `lan.mibs()`, `sysbus.mibs()` and `sysbus.veip_mibs()` have the Ethernet and fiber MIBs.
 
@@ -54,6 +55,7 @@ Reads that aren't in the web interface either, which the exporter could use. Wha
 - Samples of each Wi-Fi device's signal, throughput and link speed → `SSW.FeatureConfig.LongStats:getLongHistoryStats`
 - The internet connection's type, e.g. `GPON_DHCP` → `NetMaster:getWANMode`
 - The phone book's contacts and its limit (500) → `Phonebook:getNumberOfContacts`, `getMaxNumberOfContacts`
+- The prefixes for DHCPv6 prefix delegation → `DHCPv6.Server:getPDPrefixInformation`, on an Internet Box 5 Pro: empty with prefix delegation off. `dhcp.ipv6_prefix_information()` has the delegated prefix, and `dhcp.ipv6_prefix_leases()` the routers it went to.
 
 ## Left out on purpose
 
@@ -73,7 +75,6 @@ Reads that aren't in the web interface either, which the exporter could use. Wha
   - restoring settings from Swisscom and automatic backups → `NMC.NetworkConfig:launchNetworkRestore`, `enableNetworkBR`
   - turning off the guest Wi-Fi's timer → `NMC.WlanTimer:disableActivationTimer`. `wifi.set_guest_enabled(True)` without `hours` keeps the guest Wi-Fi on.
   - 🌐 deep sleep → `PowerManagement:setScheduledProfiles`. The internetbox4 has no deep sleep profile.
-  - DHCPv6 prefix leases → `DHCPv6.Server:getPDPrefixLeases`
   - 🌐 the screen settings of other models → `Screen:getBrightTime`, `setBrightTime`, `getLanguage`, `setLanguage`, `getShowWifiPassword`, `setShowWifiPassword`, `getShowGuestPassword`, `setShowGuestPassword`, and `NMC.MCU:get`
   - the objects `SFP`, `HomeLan` (traffic statistics; the exporter uses `getNetDevStats` and the devices' counters instead), `UplinkMonitor`, `NMC.IPv6`, `NMC.Autodetect`, `NMC.ServiceEligibility.DSLITE` (CGNAT) and `NMC.OrangeTV` (Orange's TV service)
 
@@ -84,5 +85,5 @@ Reads that aren't in the web interface either, which the exporter could use. Wha
 - 🌐 The older L2TP and IKEv2 VPN: `VPN:getServer`, `setServer`, `getServerClient`, `setServerClient`, `disconnectServerClient`. The internetbox4's web interface only offers WireGuard.
 - 🌐 `NMC:set` with `GlobalEnableWiFi`: a global switch that also hides the web interface's Wi-Fi menu. `wifi.set_enabled()` turns the Wi-Fi on or off with `NMC.Wifi:set`, like the web interface.
 - 🌐 `SSW.Steering.MasterConfig.OperatingStandards:set`: the web interface uses it on other models. `wifi.set_standard()` uses `enable` and `disable`, like the internetbox4's.
-- Setting any Wi-Fi parameter with `NeMo.Intf.{id}:setWLANConfig`: `wifi.set_network()`, `set_guest_network()` and `set_channel()` use it for what the web interface changes.
+- Setting any Wi-Fi parameter with `NeMo.Intf.{id}:setWLANConfig`: `wifi.set_network()`, `set_guest_network()`, `set_channel()` and `set_band_enabled()` use it for what the web interface changes.
 - LiveboxMonitor's Orange TV decoder control: it talks to the decoders and Orange's servers, not to the router.

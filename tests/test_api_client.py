@@ -16,6 +16,7 @@ import requests
 
 from internetbox_client.utils.APIClient import (
     DEFAULT_TIMEOUT,
+    SCAN_TIMEOUT,
     TRANSFER_TIMEOUT,
     _NO_AUTH_HEADERS,
     APIClient,
@@ -24,6 +25,7 @@ from internetbox_client.utils.APIClient import (
     SessionManager,
     _Context,
     normalize_hostname,
+    resolve_timeout,
 )
 
 # ── Hostname normalisation / SSL verification ─────────────────────────
@@ -74,6 +76,34 @@ class TestSslVerify:
     def test_env_overrides_ip(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("IB_SSL_VERIFY", "true")
         assert SessionManager(hostname="192.168.0.254").session.verify is True
+
+
+class TestResolveTimeout:
+    @pytest.fixture(autouse=True)
+    def _no_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("IB_TIMEOUT", raising=False)
+
+    def test_none_keeps_the_default(self) -> None:
+        assert resolve_timeout(None) is None
+
+    @pytest.mark.parametrize(("timeout", "expected"), [(60, (5, 60)), (2.5, (5, 2.5)), ((3, 90), (3, 90)), ([3, 90], (3, 90))])
+    def test_a_number_is_the_wait_for_an_answer(self, timeout: object, expected: tuple) -> None:
+        assert resolve_timeout(timeout) == expected
+
+    def test_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("IB_TIMEOUT", "45")
+        assert resolve_timeout(None) == (5, 45)
+        assert resolve_timeout(10) == (5, 10)
+
+    def test_env_not_a_number(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("IB_TIMEOUT", "soon")
+        with pytest.raises(ValueError, match="IB_TIMEOUT must be a number of seconds, got 'soon'"):
+            resolve_timeout(None)
+
+    @pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), (5, 0), (0, 30), "30", (5,)])
+    def test_invalid(self, timeout: object) -> None:
+        with pytest.raises((ValueError, TypeError)):
+            resolve_timeout(timeout)
 
 
 # ── SessionManager ────────────────────────────────────────────────────
@@ -218,6 +248,13 @@ class TestSessionManagerRequests:
         sm.get("/foo")
         sm.post("/bar")
         assert mock_session.get.call_args.kwargs["timeout"] == DEFAULT_TIMEOUT
+        assert mock_session.post.call_args.kwargs["timeout"] == DEFAULT_TIMEOUT
+
+    def test_post_takes_a_timeout_for_one_request(self) -> None:
+        sm, mock_session = self._build_sm()
+        sm.post("/scan", timeout=SCAN_TIMEOUT)
+        assert mock_session.post.call_args.kwargs["timeout"] == SCAN_TIMEOUT
+        sm.post("/bar")
         assert mock_session.post.call_args.kwargs["timeout"] == DEFAULT_TIMEOUT
 
     @patch("internetbox_client.utils.APIClient.requests.Session")
@@ -615,6 +652,8 @@ class TestAPIClient:
 
         client.post("/ws", data={"a": 1})
         mock_session_manager.post.assert_called_once_with("/ws", {"a": 1}, True)
+        client.post("/scan", data={"a": 1}, timeout=SCAN_TIMEOUT)
+        mock_session_manager.post.assert_called_with("/scan", {"a": 1}, True, timeout=SCAN_TIMEOUT)
 
         client.download("/backup")
         mock_session_manager.download.assert_called_once_with("/backup")

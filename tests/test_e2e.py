@@ -73,6 +73,20 @@ def sm():
 
 
 @pytest.fixture(scope="session")
+def internet(sm) -> bool:
+    """Whether the router has an internet connection, as the web UI decides it. Without one, e.g. a spare router tested
+    offline, the clock isn't set and the internet's traffic counters, release notes and speed test are missing."""
+    from internetbox_client.metrics import _has_internet
+
+    return _has_internet(json.loads(_make(NMC, sm).wan_status(details=True)).get("data") or {})
+
+
+def _needs_internet(internet: bool) -> None:
+    if not internet:
+        pytest.skip("The router has no internet connection")
+
+
+@pytest.fixture(scope="session")
 def fake_mac(sm):
     """FAKE_MAC, after checking that the router has nothing for it. Anything the tests leave for it is removed at the end."""
     if uses := _uses(sm, FAKE_MAC):
@@ -208,13 +222,13 @@ def _forget(sm, mac: str) -> None:
             _make(MST, sm).delete(mac)
 
 
-def _wait_for(condition, timeout: float = 10) -> bool:
+def _wait_for(condition, timeout: float = 10, interval: float = 0.25) -> bool:
     """Poll *condition* until it's true or *timeout* seconds have passed: some changes take a moment to show."""
     deadline = time.monotonic() + timeout
     while not condition():
         if time.monotonic() > deadline:
             return False
-        time.sleep(0.25)
+        time.sleep(interval)
     return True
 
 
@@ -276,6 +290,34 @@ def _wifi_networks(wifi) -> tuple[dict, dict]:
         for name, entry in json.loads(wifi.ssid())["status"].items()
     }
     return access_points, mesh
+
+
+def _access_points_up(wifi, guest: bool = False) -> list[bool]:
+    """Whether each Wi-Fi access point, or each guest Wi-Fi one, is up: switching takes a few seconds."""
+    main, guests = wifi._access_points()
+    return [ap.get("VAPStatus") == "Up" for ap in (guests if guest else main).values()]
+
+
+def _up_access_points(wifi) -> set[str]:
+    """The Wi-Fi access points that are up, by name."""
+    main, _ = wifi._access_points()
+    return {name for name, ap in main.items() if ap.get("VAPStatus") == "Up"}
+
+
+def _wifi_restarted(wifi, up: set[str]) -> bool:
+    """Wait for the access points in *up* to restart after a change, if they do: an Internet Box 5 Pro restarts them a
+    few seconds after it answered, and another change sent meanwhile could race it. False if they don't come back up."""
+    _wait_for(lambda: not up <= _up_access_points(wifi), timeout=15, interval=1)
+    return _wait_for(lambda: up <= _up_access_points(wifi), timeout=60, interval=2)
+
+
+def _band_radio(wifi, band: str) -> dict:
+    """The settings of the band's radio. Skips the test if the router doesn't have the band, e.g. 6 GHz on an Internet
+    Box 4."""
+    try:
+        return wifi._radio(band)[2]
+    except ValueError:
+        pytest.skip(f"This router has no {band} Wi-Fi")
 
 
 # ── APServices ────────────────────────────────────────────────────────────────
@@ -346,6 +388,18 @@ class TestE2EDECT:
 
     def test_version(self, svc):
         _ok(svc.version())
+
+    def test_name(self, svc):
+        _ok(svc.name())
+
+    def test_radio_state(self, svc):
+        _ok(svc.radio_state())
+
+    def test_pairing_status(self, svc):
+        _ok(svc.pairing_status())
+
+    def test_standard_version(self, svc):
+        _ok(svc.standard_version())
 
     def test_dspg(self, svc):
         _ok(svc.dspg())
@@ -483,6 +537,11 @@ class TestE2EDHCP:
 
     def test_ipv6_prefix_information(self, svc):
         _ok(svc.ipv6_prefix_information())
+
+    def test_ipv6_prefix_leases(self, svc):
+        with _skip_if_unavailable():
+            leases = json.loads(svc.ipv6_prefix_leases())["status"]
+        assert isinstance(leases, list)
 
     def test_ipv6_server_status(self, svc):
         assert _payload(svc.ipv6_server_status()) in ("Enabled", "Disabled")
@@ -697,11 +756,12 @@ class TestE2EEvents:
         _ok(svc.handler(["NMC.Wifi"]))
 
     def test_log(self, svc, sm):
-        devices = _make(Devices, sm)
-        keys = json.loads(devices.get(flags="lan")).get("status", [])
-        if not keys:
-            pytest.skip("No LAN devices found on this router")
-        _ok(svc.log(keys[0]["Key"]))
+        """A connected Wi-Fi device's log. For a wired device, the router answers HTTP 404, and an Internet Box 5 Pro
+        also for a Wi-Fi device that isn't connected."""
+        wifi_devices = [device for device in _lan_devices(sm) if device.get("Active") and "wifi" in (device.get("Tags") or "").split()]
+        if not wifi_devices:
+            pytest.skip("No Wi-Fi device connected")
+        _ok(svc.log(wifi_devices[0]["Key"]))
 
     def test_open_channel(self, svc):
         events = [{"service": "Devices.Device.HGW", "event": "cpu"}]
@@ -1074,19 +1134,38 @@ class TestE2ELED:
 
     @pytest.mark.destructive
     def test_party_time_on(self, svc):
+        """Flash both LEDs: afterwards they're as bright as before."""
+        before = self._brightness(svc)
         _ok(svc.party_time(mode="on", flashes=3))
+        assert self._brightness(svc) == before
 
     @pytest.mark.destructive
     def test_party_time_off(self, svc):
-        _ok(svc.party_time(mode="off"))
+        """Stop a party: both LEDs at full brightness. Then they're set back to the brightness they had."""
+        before = self._brightness(svc)
+        try:
+            _ok(svc.party_time(mode="off"))
+            assert self._brightness(svc) == {"Status": 100, "Wireless": 100}
+        finally:
+            for led, brightness in before.items():
+                svc.set(led, brightness)
+        assert self._brightness(svc) == before
 
     @pytest.mark.destructive
     def test_morse_code_yolo(self, svc):
+        before = self._brightness(svc)
         _ok(svc.morse_code(message="YOLO", led="Status"))
+        assert self._brightness(svc) == before
 
     @pytest.mark.destructive
     def test_morse_code_yolo_wireless(self, svc):
+        before = self._brightness(svc)
         _ok(svc.morse_code(message="YOLO", led="Wireless"))
+        assert self._brightness(svc) == before
+
+    @staticmethod
+    def _brightness(svc) -> dict[str, int]:
+        return {led: svc._brightness(led) for led in ("Status", "Wireless")}
 
 
 # ── Mitigation ────────────────────────────────────────────────────────────────
@@ -1123,7 +1202,8 @@ class TestE2ENMC:
     def test_wan_status(self, svc):
         _ok(svc.wan_status())
 
-    def test_wan_mtu(self, svc):
+    def test_wan_mtu(self, svc, internet):
+        _needs_internet(internet)
         mtus = _payload(svc.wan_mtu())
         assert mtus and all(isinstance(mtu, int) and mtu > 0 for mtu in mtus.values())
 
@@ -1137,7 +1217,8 @@ class TestE2ENMC:
         assert all({"BootDate", "BootReason", "ShutdownDate", "ShutdownReason"} <= start.keys() for start in history.values())
 
     def test_orientation(self, svc):
-        _ok(svc.orientation())
+        with _skip_if_unavailable():
+            _ok(svc.orientation())
 
     def test_lan_ip(self, svc):
         _ok(svc.lan_ip())
@@ -1378,14 +1459,16 @@ class TestE2ESecurity:
         return _make(Security, sm)
 
     def test_home_security_status(self, svc):
-        assert "PackageStatus" in _payload(svc.home_security_status())
+        with _skip_if_unavailable():
+            assert "PackageStatus" in _payload(svc.home_security_status())
 
     def test_user_exposure_status(self, svc):
         with _skip_if_unavailable():
             _ok(svc.user_exposure_status())
 
     def test_package_management_status(self, svc):
-        _ok(svc.package_management_status())
+        with _skip_if_unavailable():
+            _ok(svc.package_management_status())
 
 
 # ── SpeedTest ─────────────────────────────────────────────────────────────────
@@ -1434,9 +1517,13 @@ class TestE2ESysbus:
     def test_time(self, svc):
         _ok(svc.time())
 
-    def test_time_status(self, svc):
-        """The router has set its clock from a time server by the time the tests run."""
-        assert _payload(svc.time_status())["Status"] == "Synchronized"
+    def test_time_status(self, svc, internet):
+        """An online router has set its clock from a time server by the time the tests run. An Internet Box 5 Pro
+        without an internet connection answered "Disabled"."""
+        status = _payload(svc.time_status())["status"]
+        assert isinstance(status, str) and status
+        if internet:
+            assert status == "Synchronized"
 
     def test_mibs(self, svc):
         _ok(svc.mibs())
@@ -1450,8 +1537,12 @@ class TestE2ESysbus:
     def test_netmaster(self, svc):
         _ok(svc.netmaster())
 
+    def test_net_dev_stats(self, svc):
+        assert "RxBytes" in _payload(svc.net_dev_stats())
+
     def test_multipath_tcp(self, svc):
-        _ok(svc.multipath_tcp())
+        with _skip_if_unavailable():
+            _ok(svc.multipath_tcp())
 
     def test_nemo_has_flag(self, svc):
         _ok(svc.nemo_has_flag())
@@ -1591,7 +1682,8 @@ class TestE2EWebUI:
     def test_status(self, svc):
         _ok(svc.status())
 
-    def test_release_notes(self, svc):
+    def test_release_notes(self, svc, internet):
+        _needs_internet(internet)
         with _skip_if_unavailable():
             _ok(svc.release_notes())
 
@@ -1626,42 +1718,72 @@ class TestE2EWifi:
     def test_guest(self, svc):
         _ok(svc.guest())
 
-    @pytest.mark.parametrize("radio_id", [0, 1])
-    def test_radio(self, svc, radio_id):
-        _ok(svc.radio(radio_id))
+    @pytest.fixture(scope="class")
+    def radios(self, svc) -> dict[str, bool]:
+        """The radios the access points use, by name, e.g. "wifi0_bcm" or an Internet Box 5 Pro's "rad6g0", and whether
+        they're on."""
+        main, guest = svc._access_points()
+        names = sorted({access_point["Radio"] for access_point in {**main, **guest}.values() if access_point["Radio"]})
+        assert names
+        return {name: _payload(svc.radio(name)).get("RadioStatus") == "Up" for name in names}
 
-    @pytest.mark.parametrize("radio_id", [0, 1])
-    def test_spectrum_info(self, svc, radio_id):
-        _ok(svc.spectrum_info(radio_id))
+    @staticmethod
+    def _on(radios: dict[str, bool]) -> list[str]:
+        """The radios that are on. One that's off answers getSpectrumInfo and getLatestPower with an error (seen on an
+        Internet Box 5 Pro)."""
+        if not any(radios.values()):
+            pytest.skip("No Wi-Fi radio is on")
+        return [name for name, on in radios.items() if on]
 
-    @pytest.mark.parametrize("radio_id", [0, 1])
-    def test_scan(self, svc, radio_id):
-        _ok(svc.scan(radio_id))
+    def test_radio(self, svc, radios):
+        for name in radios:
+            assert _payload(svc.radio(name))["Name"] == name
 
-    @pytest.mark.parametrize("radio_id", [0, 1])
+    def test_radio_by_number(self, svc, radios):
+        """An Internet Box 4's radios also by number, e.g. 0 for wifi0_bcm."""
+        numbers = {name: match.group(1) for name in radios if (match := re.fullmatch(r"wifi(\d+)_bcm", name))}
+        if not numbers:
+            pytest.skip("This router's radios have no numbers")
+        for name, number in numbers.items():
+            assert _payload(svc.radio(int(number)))["Name"] == name
+
+    def test_spectrum_info(self, svc, radios):
+        for name in self._on(radios):
+            assert isinstance(json.loads(svc.spectrum_info(name))["status"], list)
+
+    def test_scan(self, svc, radios):
+        for name in self._on(radios):
+            _ok(svc.scan(name))
+
     @pytest.mark.destructive
-    def test_power_reverts(self, svc, radio_id):
-        """Read the current TX power and write the same value back — effective no-op."""
-        raw = svc.radio(radio_id)
-        try:
-            current = int(json.loads(raw).get("status", {}).get("TransmitPower", 100))
-            if current not in (0, 25, 50, 75, 100):
-                current = 100
-        except Exception:
-            current = 100
-        _ok(svc.power(radio_id, current))
+    def test_power_reverts(self, svc, radios):
+        """Read the current TX power and write the same value back — effective no-op. Only on radios that are on:
+        power() also sets their on switch."""
+        for name in self._on(radios):
+            current = _payload(svc.radio(name)).get("TransmitPower", 100)
+            _ok(svc.power(name, current if current in (0, 25, 50, 75, 100) else 100))
 
-    @pytest.mark.parametrize("radio_id", [0, 1])
-    def test_latest_power(self, svc, radio_id):
-        _ok(svc.latest_power(radio_id))
+    def test_latest_power(self, svc, radios):
+        for name in self._on(radios):
+            assert _payload(svc.latest_power(name))
 
-    @pytest.mark.parametrize("radio_id", [0, 1])
-    def test_per_antenna_rssi(self, svc, radio_id):
-        _ok(svc.per_antenna_rssi(radio_id))
+    def test_per_antenna_rssi(self, svc, radios):
+        for name in radios:
+            _ok(svc.per_antenna_rssi(name))
 
-    @pytest.mark.parametrize("radio_id", [0, 1])
-    def test_station_stats(self, svc, radio_id):
-        _ok(svc.station_stats(radio_id))
+    def test_station_stats(self, svc):
+        main, _ = svc._access_points()
+        for name in main:
+            assert isinstance(json.loads(svc.station_stats(name))["status"], list), name
+
+    def test_station_stats_by_number(self, svc):
+        """An Internet Box 4's access points also by number, e.g. 0 for wl0."""
+        main, _ = svc._access_points()
+        numbers = {name: match.group(1) for name in main if (match := re.fullmatch(r"wl(\d+)", name))}
+        if not numbers:
+            pytest.skip("This router's access points have no numbers")
+        for number in numbers.values():
+            assert isinstance(json.loads(svc.station_stats(int(number)))["status"], list)
 
     def test_guest_station_stats(self, svc):
         """The guest access points by name, e.g. "wlguest2": the router keeps no event log for guest devices."""
@@ -1721,11 +1843,17 @@ class TestE2EWifi:
             _no_errors(svc.set_guest_enabled(True, hours=1))
             assert _payload(svc.guest())["Enable"] is True
             assert 0 < _guest_seconds_left(svc) <= 3600
+            # An Internet Box 5 Pro switches a moment after answering: a change sent before may be undone by it.
+            assert _wait_for(lambda: any(_access_points_up(svc, guest=True)), timeout=30, interval=1)
         finally:
             # Setting the timer turns the guest Wi-Fi on, also with 0 hours, so it goes first.
             svc.post("/sysbus/NMC/WlanTimer:setActivationTimer", {"parameters": {"InterfaceName": "guest", "Timeout": 0}})
+            time.sleep(2)
             svc.set_guest_enabled(False)
+        assert _wait_for(lambda: not any(_access_points_up(svc, guest=True)), timeout=30, interval=1)
+        time.sleep(5)  # and stays off
         assert _payload(svc.guest())["Enable"] is False
+        assert not any(_access_points_up(svc, guest=True))
         assert _guest_seconds_left(svc) == 0
 
     @pytest.mark.destructive
@@ -1745,16 +1873,43 @@ class TestE2EWifi:
         try:
             _no_errors(svc.set_enabled(False))
             assert _payload(svc.status())["Enable"] is False
+            # An Internet Box 5 Pro turns Wi-Fi off a few seconds after answering: turning it on before may leave it off.
+            assert _wait_for(lambda: not any(_access_points_up(svc)), timeout=30, interval=1)
             # The router would turn all of Wi-Fi back on with the guest Wi-Fi.
             with pytest.raises(ValueError, match="Wi-Fi is off"):
                 svc.set_guest_enabled(True)
             assert _payload(svc.status())["Enable"] is False
         finally:
             svc.set_enabled(True)
+            _wait_for(lambda: any(_access_points_up(svc)), timeout=90, interval=2)
             if guest_on:
                 svc.set_guest_enabled(True)
+        assert any(_access_points_up(svc))
         assert _payload(svc.status())["Enable"] is True
         assert _payload(svc.guest())["Enable"] is guest_on
+
+    @pytest.mark.parametrize("band", ["2.4GHz", "5GHz", "6GHz"])
+    @pytest.mark.destructive
+    @pytest.mark.disruptive
+    def test_set_band_enabled_off_on(self, svc, sm, band):
+        """Turn one band off, then on again: its devices move to another band or lose their connection meanwhile.
+        Skipped for a band that's off, or that the router doesn't have."""
+        if not _runner_is_wired(sm):
+            pytest.skip("This machine isn't wired to the router, so it could lose its connection")
+        if not _payload(svc.status())["Enable"]:
+            pytest.skip("Wi-Fi is off; not touching it")
+
+        def radio_status() -> str:
+            return svc._radio(band)[2]["RadioStatus"]
+
+        if _band_radio(svc, band)["RadioStatus"] != "Up":
+            pytest.skip(f"The {band} Wi-Fi is off; not touching it")
+        try:
+            _no_errors(svc.set_band_enabled(band, False))
+            assert _wait_for(lambda: radio_status() != "Up", timeout=30, interval=2)
+        finally:
+            svc.set_band_enabled(band, True)
+        assert _wait_for(lambda: radio_status() == "Up", timeout=60, interval=2)
 
     @pytest.mark.destructive
     def test_set_wps_enabled_reverts(self, svc):
@@ -1775,6 +1930,29 @@ class TestE2EWifi:
 
     @pytest.mark.destructive
     @pytest.mark.disruptive
+    def test_wps_on_pairing_off(self, svc, sm):
+        """Turn WPS on, start and stop pairing, and turn WPS off again. An Internet Box 5 Pro restarts its Wi-Fi each time
+        WPS is turned on or off, a few seconds after it answered: the test waits for that, as turning WPS off meanwhile
+        could race it. Skipped if WPS is on."""
+        if not _runner_is_wired(sm):
+            pytest.skip("This machine isn't wired to the router, so it could lose its connection")
+        if _payload(svc.status())["WPSEnable"]:
+            pytest.skip("WPS is on: test_wps_pairing_start_stop covers pairing")
+        up = _up_access_points(svc)
+        try:
+            _no_errors(svc.set_wps_enabled(True))
+            assert _wait_for(lambda: _payload(svc.status())["WPSEnable"] is True)
+            assert _wifi_restarted(svc, up)
+            _no_errors(svc.start_wps_pairing())
+            assert _wait_for(lambda: _payload(svc.status()).get("PairingStatus", "Pairing") == "Pairing")
+            _no_errors(svc.stop_wps_pairing())
+        finally:
+            svc.set_wps_enabled(False)
+        assert _wait_for(lambda: _payload(svc.status())["WPSEnable"] is False)
+        assert _wifi_restarted(svc, up)
+
+    @pytest.mark.destructive
+    @pytest.mark.disruptive
     def test_set_network_reverts(self, svc, sm):
         """Write each band's name and visibility back: wireless devices reconnect meanwhile."""
         if not _runner_is_wired(sm):
@@ -1784,10 +1962,40 @@ class TestE2EWifi:
         if _payload(svc.status()).get("ConfigurationMode"):
             changes = [{"band": None, **next(iter(main.values()))}]
         else:
-            changes = [{**ap, "band": ap["Band"]} for ap in main.values() if ap["Band"] in ("2.4GHz", "5GHz")]
+            changes = [{**ap, "band": ap["Band"]} for ap in main.values()]
         for ap in changes:
             _no_errors(svc.set_network(ssid=ap["SSID"], visible=ap["SSIDAdvertisementEnabled"], band=ap["band"]))
         assert _wifi_networks(svc) == before
+
+    @pytest.mark.parametrize("band", ["2.4GHz", "5GHz", "6GHz"])
+    @pytest.mark.destructive
+    @pytest.mark.disruptive
+    def test_set_network_hide_one_band_and_back(self, svc, sm, band):
+        """Hide one band's network, then show it again: the other bands' networks stay as they are, e.g. 6 GHz when 5 GHz
+        changes on an Internet Box 5 Pro. Devices on the band reconnect meanwhile. Skipped if the bands share their
+        settings, or the band's network is hidden."""
+        if not _runner_is_wired(sm):
+            pytest.skip("This machine isn't wired to the router, so it would lose its connection")
+        if _payload(svc.status()).get("ConfigurationMode"):
+            pytest.skip("The bands share their settings (combined mode)")
+        main, _ = svc._access_points()
+        name = next((name for name, ap in main.items() if ap["Band"] == band), None)
+        if name is None:
+            pytest.skip(f"This router has no {band} Wi-Fi")
+        if not main[name]["SSIDAdvertisementEnabled"]:
+            pytest.skip(f"The {band} network is hidden; not touching it")
+        networks, up = _wifi_networks(svc), _up_access_points(svc)
+        before = networks[0]
+        try:
+            _no_errors(svc.set_network(visible=False, band=band))
+            assert _wifi_restarted(svc, up)
+            hidden, _ = _wifi_networks(svc)
+            assert hidden[name][1] is False
+            assert {n: v for n, v in hidden.items() if n != name} == {n: v for n, v in before.items() if n != name}
+        finally:
+            svc.set_network(visible=True, band=band)
+        assert _wifi_restarted(svc, up)
+        assert _wifi_networks(svc) == networks
 
     @pytest.mark.destructive
     @pytest.mark.disruptive
@@ -1800,30 +2008,30 @@ class TestE2EWifi:
         _no_errors(svc.set_guest_network(ssid=next(iter(guest.values()))["SSID"]))
         assert (_wifi_networks(svc), _payload(svc.guest())["Enable"]) == (before, guest_on)
 
-    @pytest.mark.parametrize("band", ["2.4GHz", "5GHz"])
+    @pytest.mark.parametrize("band", ["2.4GHz", "5GHz", "6GHz"])
     @pytest.mark.destructive
     @pytest.mark.disruptive
     def test_set_channel_reverts(self, svc, sm, band):
         """Write the band's channel setting back: its devices may reconnect, and the router may search for a channel."""
         if not _runner_is_wired(sm):
             pytest.skip("This machine isn't wired to the router, so it could lose its connection")
-        _, _, radio = svc._radio(band)
+        radio = _band_radio(svc, band)
         auto, bandwidth = radio["AutoChannelEnable"], radio.get("OperatingChannelBandwidth")
-        offered = {"2.4GHz": ("20MHz", "40MHz"), "5GHz": ("80MHz", "Auto")}[band]  # other widths are kept as they are
+        offered = {"2.4GHz": ("20MHz", "40MHz"), "5GHz": ("80MHz", "Auto"), "6GHz": ("80MHz", "160MHz", "Auto")}[band]  # others are kept
         _no_errors(svc.set_channel(band, "auto" if auto else radio["Channel"], bandwidth if bandwidth in offered else None))
         _, _, after = svc._radio(band)
         assert (after["AutoChannelEnable"], after.get("OperatingChannelBandwidth")) == (auto, bandwidth)
         if not auto:
             assert after["Channel"] == radio["Channel"]
 
-    @pytest.mark.parametrize("band", ["2.4GHz", "5GHz"])
+    @pytest.mark.parametrize("band", ["2.4GHz", "5GHz", "6GHz"])
     @pytest.mark.destructive
     @pytest.mark.disruptive
     def test_search_channel(self, svc, sm, band):
         """Let the router choose the band's channel again: if it picks another one, its devices reconnect."""
         if not _runner_is_wired(sm):
             pytest.skip("This machine isn't wired to the router, so it could lose its connection")
-        if not svc._radio(band)[2]["AutoChannelEnable"]:
+        if not _band_radio(svc, band)["AutoChannelEnable"]:
             pytest.skip(f"The {band} channel is set by hand; not changing that")
         _no_errors(svc.search_channel(band))
         assert svc._radio(band)[2]["AutoChannelEnable"] is True
@@ -1850,7 +2058,8 @@ class TestE2EWifi:
     @pytest.mark.destructive
     @pytest.mark.disruptive
     def test_set_standard_change_and_back(self, svc, sm, band):
-        """Offer another Wi-Fi standard on the band, then the one before: its devices may reconnect meanwhile."""
+        """Offer another Wi-Fi standard on the band, then the one before: its devices may reconnect meanwhile. Waits
+        for the Wi-Fi to restart after each change, as an Internet Box 5 Pro does a few seconds after it answered."""
         if not _runner_is_wired(sm):
             pytest.skip("This machine isn't wired to the router, so it could lose its connection")
 
@@ -1864,12 +2073,15 @@ class TestE2EWifi:
         if current is None:
             pytest.skip(f"The {band} standards aren't one of the web UI's choices; not changing them")
         other = next(standard for standard in _STANDARDS[band] if standard != current)
+        up = _up_access_points(svc)
         try:
             changed = _payload(svc.set_standard(band, other))
             assert set(changed[field].split(",")) == set(_STANDARDS[band][other].split(","))
+            assert _wifi_restarted(svc, up)
         finally:
             svc.set_standard(band, current)
         assert standards() == before
+        assert _wifi_restarted(svc, up)
 
     @pytest.mark.destructive
     def test_set_device_steering(self, svc, fake_mac):
@@ -1910,6 +2122,14 @@ class TestE2EWireguard:
 
     def test_client_status(self, svc):
         _ok(svc.clients())
+
+    def test_client_stats(self, svc):
+        names = list(svc._clients())
+        if not names:
+            pytest.skip("No WireGuard clients on this router")
+        for name in names:
+            stats = _payload(svc.client_status(name))
+            assert all("Connected" in values for values in stats.values()), name
 
     @pytest.mark.destructive
     def test_client_add_set_delete(self, svc, sm):
@@ -2012,10 +2232,12 @@ class TestE2EWWAN:
         _ok(svc.mibs())
 
     def test_device(self, svc):
-        _ok(svc.device())
+        with _skip_if_unavailable():
+            _ok(svc.device())
 
     def test_device_results(self, svc):
-        _ok(svc.device_results())
+        with _skip_if_unavailable():
+            _ok(svc.device_results())
 
 
 # ── MCP server ────────────────────────────────────────────────────────────────
@@ -2076,7 +2298,9 @@ class TestE2EExporter:
             "internetbox_phone_calls",
         ],
     )
-    def test_metric(self, metrics, name):
+    def test_metric(self, metrics, name, internet):
+        if name == "internetbox_wan_rx_packets_total":
+            _needs_internet(internet)
         assert re.search(rf"^{name}[{{ ]", metrics, re.MULTILINE)
 
     def test_wifi_stations_have_names(self, metrics):
@@ -2131,7 +2355,10 @@ class TestE2EMCP:
             "list_router_functions",
         ],
     )
-    def test_read_tools(self, server, tool):
+    def test_read_tools(self, server, tool, internet):
+        if tool == "speed_test_results":
+            # Without one, an Internet Box 5 Pro's speed test service wasn't running.
+            _needs_internet(internet)
         answer = json.loads(self._call(server, tool))
         if isinstance(answer, dict):
             assert [part for part, value in answer.items() if isinstance(value, dict) and "error" in value] == []
@@ -2142,5 +2369,7 @@ class TestE2EMCP:
         assert passwords and not any(password in answer for password in passwords)
         assert '"password":"<hidden>"' in answer
 
-    def test_call_router_function(self, server):
-        assert json.loads(self._call(server, "call_router_function", {"function": "wifi.radio", "arguments": {"id": 0}}))["status"]
+    def test_call_router_function(self, server, sm):
+        main, _ = Wifi(session_manager=sm)._access_points()
+        radio = next(access_point["Radio"] for access_point in main.values())
+        assert json.loads(self._call(server, "call_router_function", {"function": "wifi.radio", "arguments": {"id": radio}}))["status"]

@@ -51,6 +51,7 @@ from internetbox_client.resources.webui import WebUI
 from internetbox_client.resources.wifi import Wifi, _guest_seconds_left
 from internetbox_client.resources.wireguard import Wireguard
 from internetbox_client.resources.wwan import WWAN
+from internetbox_client.utils.APIClient import SCAN_TIMEOUT
 from internetbox_client.utils.helpers import decode_nested_json
 
 
@@ -583,6 +584,7 @@ class TestDHCP:
             ("server_pool", "/sysbus/DHCPv4/Server:getDHCPServerPool"),
             ("stats", "/sysbus/DHCPv4/Server/Stats:get"),
             ("ipv6_prefix_information", "/sysbus/DHCPv6/Server:getPrefixInformation"),
+            ("ipv6_prefix_leases", "/sysbus/DHCPv6/Server:getPDPrefixLeases"),
             ("ipv6_server_status", "/sysbus/DHCPv6/Server:getDHCPv6ServerStatus"),
         ],
     )
@@ -1730,12 +1732,24 @@ class TestLED:
         assert "/sysbus/NMC/LEDs/LED/Status:get" in mock_session_manager.post.call_args[0][0]
 
     def test_party_time_on(self, mock_session_manager: MagicMock) -> None:
+        mock_session_manager.post.return_value = '{"status": {"Brightness": 50}}'
         svc = _make_resource(LED, mock_session_manager)
         with patch("internetbox_client.resources.led.time.sleep"):
             result = svc.party_time(mode="on", flashes=2)
         assert isinstance(result, str)
-        # 2 flashes × 4 set calls + 2 restore calls = 10
-        assert mock_session_manager.post.call_count == 10
+        # 2 brightness reads + 2 flashes × 4 set calls + 2 restore calls = 12
+        assert mock_session_manager.post.call_count == 12
+        assert [c[0][:2] for c in mock_session_manager.post.call_args_list[-2:]] == [
+            ("/sysbus/LEDs/LED/Status:set", {"parameters": {"Brightness": 50}}),
+            ("/sysbus/LEDs/LED/Wireless:set", {"parameters": {"Brightness": 50}}),
+        ]
+
+    def test_party_time_restores_brightness_when_interrupted(self, mock_session_manager: MagicMock) -> None:
+        mock_session_manager.post.return_value = '{"status": {"Brightness": 30}}'
+        svc = _make_resource(LED, mock_session_manager)
+        with patch("internetbox_client.resources.led.time.sleep", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+            svc.party_time(mode="on", flashes=2)
+        assert [c[0][1] for c in mock_session_manager.post.call_args_list[-2:]] == [{"parameters": {"Brightness": 30}}] * 2
 
     def test_party_time_off(self, mock_session_manager: MagicMock) -> None:
         svc = _make_resource(LED, mock_session_manager)
@@ -1750,6 +1764,19 @@ class TestLED:
             result = svc.morse_code(message="SOS", led="Status")
         assert isinstance(result, str)
         assert "SOS" in result
+
+    def test_morse_code_restores_brightness(self, mock_session_manager: MagicMock) -> None:
+        mock_session_manager.post.return_value = '{"status": {"Brightness": 50}}'
+        svc = _make_resource(LED, mock_session_manager)
+        with patch("internetbox_client.resources.led.time.sleep"):
+            svc.morse_code(message="E", led="Status")
+        assert mock_session_manager.post.call_args[0][:2] == ("/sysbus/LEDs/LED/Status:set", {"parameters": {"Brightness": 50}})
+
+    def test_morse_code_without_brightness_restores_full_brightness(self, mock_session_manager: MagicMock) -> None:
+        svc = _make_resource(LED, mock_session_manager)
+        with patch("internetbox_client.resources.led.time.sleep"):
+            svc.morse_code(message="E", led="Status")
+        assert mock_session_manager.post.call_args[0][1] == {"parameters": {"Brightness": 100}}
 
     def test_morse_code_led_endpoint(self, mock_session_manager: MagicMock) -> None:
         svc = _make_resource(LED, mock_session_manager)
@@ -2012,7 +2039,7 @@ class TestStaticRoutes:
         (Phonebook, "get_contact", "/sysbus/Phonebook:getContactByUniqueID"),  # id param tested separately
         (PowerManagement, "profiles", "/sysbus/PowerManagement:getProfiles"),
         (Scheduler, "complete_schedules", "/sysbus/Scheduler:getCompleteSchedules"),
-        (Sysbus, "time_status", "/sysbus/Time:get"),
+        (Sysbus, "time_status", "/sysbus/Time:getStatus"),
         (Temperature, "sensor", "/sysbus/Temperature/Sensor:get"),
         (UserManagement, "user_log", "/sysbus/UserManagement:getUserLog"),
         (UserManagement, "login_counters", "/sysbus/UserManagement:getLoginCounters"),
@@ -2518,28 +2545,49 @@ class TestVoice:
 
 
 class TestWifi:
-    def test_status_no_auth(self, mock_session_manager: MagicMock) -> None:
+    def test_status_logs_in(self, mock_session_manager: MagicMock) -> None:
+        """Without logging in, an Internet Box 5 Pro only answers Status."""
         svc = _make_resource(Wifi, mock_session_manager)
         svc.status()
-        assert mock_session_manager.post.call_args[0][2] is False  # auth_required
+        assert mock_session_manager.post.call_args[0][2] is True  # auth_required
 
-    def test_radio_uses_id(self, mock_session_manager: MagicMock) -> None:
+    @pytest.mark.parametrize(
+        "method,function",
+        [
+            ("radio", "get"),
+            ("spectrum_info", "getSpectrumInfo"),
+            ("scan", "scan"),
+            ("latest_power", "getLatestPower"),
+            ("per_antenna_rssi", "getPerAntennaRssi"),
+        ],
+    )
+    @pytest.mark.parametrize("id,name", [(2, "wifi2_bcm"), ("1", "wifi1_bcm"), ("rad6g0", "rad6g0")])
+    def test_radio_by_number_or_name(self, mock_session_manager: MagicMock, method: str, function: str, id: int | str, name: str) -> None:
+        """A number for an Internet Box 4's radios, e.g. wifi0_bcm, or a name such as an Internet Box 5 Pro's rad6g0."""
         svc = _make_resource(Wifi, mock_session_manager)
-        svc.radio(id=2)
-        assert mock_session_manager.post.call_args[0][0] == "/sysbus/NeMo/Intf/wifi2_bcm:get"
+        getattr(svc, method)(id=id)
+        assert mock_session_manager.post.call_args[0][:2] == (f"/sysbus/NeMo/Intf/{name}:{function}", {"parameters": {}})
 
-    def test_power_sets_transmit(self, mock_session_manager: MagicMock) -> None:
+    def test_scan_waits_longer(self, mock_session_manager: MagicMock) -> None:
+        """An Internet Box 5 Pro took 38 s to scan 6 GHz, more than the session's 30 s."""
+        _make_resource(Wifi, mock_session_manager).scan("rad6g0")
+        assert mock_session_manager.post.call_args.kwargs["timeout"] == SCAN_TIMEOUT
+
+    @pytest.mark.parametrize("id,name", [(0, "wifi0_bcm"), ("rad5g0", "rad5g0")])
+    def test_power_sets_transmit(self, mock_session_manager: MagicMock, id: int | str, name: str) -> None:
         svc = _make_resource(Wifi, mock_session_manager)
-        svc.power(id=0, power=50)
+        svc.power(id=id, power=50)
         data = mock_session_manager.post.call_args[0][1]
-        radio_cfg = data["parameters"]["mibs"]["wlanradio"]["wifi0_bcm"]
-        assert radio_cfg["TransmitPower"] == 50
-        assert radio_cfg["PersistentEnable"] is True
+        assert data["parameters"]["mibs"]["wlanradio"] == {name: {"PersistentEnable": True, "TransmitPower": 50}}
 
-    def test_scan(self, mock_session_manager: MagicMock) -> None:
+    @pytest.mark.parametrize("method", ["radio", "spectrum_info", "scan", "power", "latest_power", "per_antenna_rssi"])
+    @pytest.mark.parametrize("id", ["", "rad6g0/../x", "rad6g0:getMIBs", -1])
+    def test_radio_refuses_other_names(self, mock_session_manager: MagicMock, method: str, id: int | str) -> None:
         svc = _make_resource(Wifi, mock_session_manager)
-        svc.scan(id=1)
-        assert mock_session_manager.post.call_args[0][0] == "/sysbus/NeMo/Intf/wifi1_bcm:scan"
+        arguments = {"power": 50} if method == "power" else {}
+        with pytest.raises(ValueError, match="A radio is a number or a name"):
+            getattr(svc, method)(id=id, **arguments)
+        mock_session_manager.post.assert_not_called()
 
     @pytest.mark.parametrize("id,name", [(0, "wl0"), ("1", "wl1"), ("wlguest2", "wlguest2")])
     def test_station_stats(self, mock_session_manager: MagicMock, id: int | str, name: str) -> None:
@@ -2577,6 +2625,15 @@ class TestWifi:
         svc = _make_resource(Wifi, mock_session_manager)
         svc.set_enabled(True)
         assert mock_session_manager.post.call_args[0][1] == {"parameters": {"Enable": True, "Status": True}}
+
+    def test_set_enabled_sends_temp_enable_where_the_router_has_it(self, mock_session_manager: MagicMock) -> None:
+        mock_session_manager.post.side_effect = [
+            '{"status": {"Enable": false, "Status": false, "TempEnable": false, "ConfigurationMode": false}}',
+            '{"status": true}',
+        ]
+        svc = _make_resource(Wifi, mock_session_manager)
+        svc.set_enabled(True)
+        assert mock_session_manager.post.call_args[0][1] == {"parameters": {"Enable": True, "TempEnable": True, "ConfigurationMode": False}}
 
     def test_set_guest_enabled_sets_timer(self, mock_session_manager: MagicMock) -> None:
         mock_session_manager.post.side_effect = ['{"status": null, "data": {"Enable": true, "Status": true}}', '{"status": null}', "{}"]
@@ -2685,6 +2742,14 @@ def _wlan_mibs(access_points: dict[str, tuple[str, str, str, str]], mode: str = 
 _WL0 = ("wifi0_bcm", "5GHz", "Home", "Old-Password-1")
 _WL1 = ("wifi1_bcm", "2.4GHz", "Home", "Old-Password-1")
 _WLGUEST2 = ("wifi1_bcm", "2.4GHz", "Visitors", "Guest-Password-1")
+
+# Seen on an Internet Box 5 Pro: an access point and a radio per band.
+_5_PRO_ACCESS_POINTS = {
+    "vap2g0priv": ("rad2g0", "2.4GHz", "Home", "Old-Password-1"),
+    "vap5g0priv": ("rad5g0", "5GHz", "Home", "Old-Password-1"),
+    "vap6g0priv": ("rad6g0", "6GHz", "Home", "Old-Password-1"),
+}
+_5_PRO_GUEST = {"vap2g0guest": ("rad2g0", "2.4GHz", "Visitors", "Guest-Password-1")}
 _SSW_SSIDS = json.dumps(
     {
         "status": {
@@ -2819,10 +2884,38 @@ class TestWifiNetwork:
         svc.set_network(visible=False, band="5GHz")
         assert self._writes(mock_session_manager) == [self._vap("wl0", "Home", "Old-Password-1", visible=False)]
 
-    def test_band_the_router_doesnt_have(self, mock_session_manager: MagicMock) -> None:
+    @pytest.mark.parametrize("band", ["5GHz", "6GHz"])
+    def test_band_the_router_doesnt_have(self, mock_session_manager: MagicMock, band: str) -> None:
         svc = self._router(mock_session_manager, lan=_wlan_mibs({"wl1": _WL1}))
-        with pytest.raises(ValueError, match="no 5GHz Wi-Fi network"):
-            svc.set_network(visible=False, band="5GHz")
+        with pytest.raises(ValueError, match=f"no {band} Wi-Fi network"):
+            svc.set_network(visible=False, band=band)  # type: ignore[arg-type]
+        assert self._writes(mock_session_manager) == []
+
+    def _5_pro(self, sm: MagicMock) -> Wifi:
+        """An Internet Box 5 Pro: 6 GHz Wi-Fi of its own, and the guest Wi-Fi on 2.4 GHz."""
+        guest = _wlan_mibs(_5_PRO_GUEST | _5_PRO_ACCESS_POINTS)
+        return self._router(sm, lan=_wlan_mibs(_5_PRO_ACCESS_POINTS), answers={"/sysbus/NeMo/Intf/guest:getMIBs": guest})
+
+    def test_5_pro_changes_all_bands_with_its_own_6ghz(self, mock_session_manager: MagicMock) -> None:
+        """Its 6 GHz network is one of its access points, so nothing is copied to the WLAN-Boxes' 6 GHz network."""
+        self._5_pro(mock_session_manager).set_network(password="New-Password-2")
+        assert self._writes(mock_session_manager) == [
+            self._vap(name, "Home", "New-Password-2") for name in ("vap2g0priv", "vap5g0priv", "vap6g0priv")
+        ]
+
+    @pytest.mark.parametrize("band,access_point", [("5GHz", "vap5g0priv"), ("6GHz", "vap6g0priv")])
+    def test_5_pro_one_band_keeps_the_others(self, mock_session_manager: MagicMock, band: str, access_point: str) -> None:
+        """Like its web UI: changing 5 GHz leaves 6 GHz as it is, and 6 GHz has its own settings."""
+        self._5_pro(mock_session_manager).set_network(visible=False, band=band)  # type: ignore[arg-type]
+        assert self._writes(mock_session_manager) == [self._vap(access_point, "Home", "Old-Password-1", visible=False)]
+
+    def test_5_pro_6ghz_alone_with_another_name(self, mock_session_manager: MagicMock) -> None:
+        self._5_pro(mock_session_manager).set_network(ssid="Home 6G", password="New-Password-2", band="6GHz")
+        assert self._writes(mock_session_manager) == [self._vap("vap6g0priv", "Home 6G", "New-Password-2")]
+
+    def test_5_pro_same_name_needs_the_same_password(self, mock_session_manager: MagicMock) -> None:
+        with pytest.raises(ValueError, match="6GHz networks would have the same name but different passwords"):
+            self._5_pro(mock_session_manager).set_network(password="New-Password-2", band="6GHz")
         assert self._writes(mock_session_manager) == []
 
     def test_router_without_wifi_networks(self, mock_session_manager: MagicMock) -> None:
@@ -2835,7 +2928,7 @@ class TestWifiNetwork:
         "kwargs,message",
         [
             ({}, "Nothing to change"),
-            ({"visible": False, "band": "6GHz"}, 'band must be "2.4GHz" or "5GHz"'),
+            ({"visible": False, "band": "60GHz"}, 'band must be "2.4GHz", "5GHz" or "6GHz", got \'60GHz\''),
             ({"ssid": "x"}, "must be 2 to 32"),
             ({"ssid": "a" * 33}, "must be 2 to 32"),
             ({"ssid": "Café"}, "must be 2 to 32"),
@@ -2934,6 +3027,10 @@ def _channel_mibs(access_points: dict | None = None, **radios: dict) -> str:
     return json.dumps(mibs)
 
 
+# The 6 GHz channels an Internet Box 5 Pro lists (firmware 15.21.34).
+_6GHZ_CHANNELS = ",".join(str(channel) for channel in range(1, 94, 4))
+
+
 def _set_radio(access_point: str, radio: str, **settings: object) -> tuple:
     """The setWLANConfig request that changes only a radio's settings."""
     return f"/sysbus/NeMo/Intf/{access_point}:setWLANConfig", {"parameters": {"mibs": {"wlanradio": {radio: settings}}}}
@@ -2945,10 +3042,18 @@ class TestWifiChannel:
     @staticmethod
     def _router(sm: MagicMock, lan: str | None = None, set_answer: str = '{"status": null}') -> Wifi:
         answers = {"/sysbus/NeMo/Intf/lan:getMIBs": lan or _channel_mibs()}
+        access_points = ("wl0", "wl1", *_5_PRO_ACCESS_POINTS)
         _answering(
-            sm, answers | {f"/sysbus/NeMo/Intf/{vap}:setWLANConfig": set_answer for vap in ("wl0", "wl1")}, default='{"status": true}'
+            sm, answers | {f"/sysbus/NeMo/Intf/{vap}:setWLANConfig": set_answer for vap in access_points}, default='{"status": true}'
         )
         return _make_resource(Wifi, sm)
+
+    @staticmethod
+    def _5_pro(sm: MagicMock) -> Wifi:
+        """An Internet Box 5 Pro, its 6 GHz channel on auto (now 53)."""
+        mibs = json.loads(_wlan_mibs(_5_PRO_ACCESS_POINTS))
+        mibs["status"]["wlanradio"]["rad6g0"] |= {"Channel": 53, "AutoChannelEnable": True, "PossibleChannels": _6GHZ_CHANNELS}
+        return TestWifiChannel._router(sm, json.dumps(mibs))
 
     @pytest.mark.parametrize(
         "args,expected",
@@ -2986,7 +3091,7 @@ class TestWifiChannel:
             (("2.4GHz", "Auto"), "The 2.4GHz channel must be"),
             (("5GHz", 36, "160MHz"), r"The 5GHz bandwidth must be one of \['80MHz', 'Auto'\], got '160MHz'"),
             (("2.4GHz", 6, "Auto"), r"The 2.4GHz bandwidth must be one of \['20MHz', '40MHz'\]"),
-            (("6GHz", 37), 'band must be "2.4GHz" or "5GHz", got \'6GHz\''),
+            (("60GHz", 37), 'band must be "2.4GHz", "5GHz" or "6GHz", got \'60GHz\''),
         ],
     )
     def test_set_channel_refuses(self, mock_session_manager: MagicMock, args: tuple, message: str) -> None:
@@ -2995,10 +3100,41 @@ class TestWifiChannel:
             svc.set_channel(*args)
         assert _sent(mock_session_manager, (":getMIBs",)) == []
 
-    def test_set_channel_on_a_missing_band(self, mock_session_manager: MagicMock) -> None:
+    @pytest.mark.parametrize("band", ["2.4GHz", "6GHz"])
+    def test_set_channel_on_a_missing_band(self, mock_session_manager: MagicMock, band: str) -> None:
         svc = self._router(mock_session_manager, _channel_mibs({"wl0": _WL0}))
-        with pytest.raises(ValueError, match="This router has no 2.4GHz Wi-Fi network"):
-            svc.set_channel("2.4GHz", "auto")
+        with pytest.raises(ValueError, match=f"This router has no {band} Wi-Fi network"):
+            svc.set_channel(band, "auto")  # type: ignore[arg-type]
+        assert _sent(mock_session_manager, (":getMIBs",)) == []
+
+    @pytest.mark.parametrize(
+        "args,expected",
+        [
+            (
+                ("6GHz", 37, "160MHz"),
+                _set_radio("vap6g0priv", "rad6g0", Channel=37, AutoChannelEnable=False, OperatingChannelBandwidth="160MHz"),
+            ),
+            (("6GHz", "auto", "Auto"), _set_radio("vap6g0priv", "rad6g0", AutoChannelEnable=True, OperatingChannelBandwidth="Auto")),
+            (("6GHz", 93), _set_radio("vap6g0priv", "rad6g0", Channel=93, AutoChannelEnable=False)),
+        ],
+    )
+    def test_set_6ghz_channel(self, mock_session_manager: MagicMock, args: tuple, expected: tuple) -> None:
+        """Through the 6 GHz access point, like the 5 Pro's web UI."""
+        assert self._5_pro(mock_session_manager).set_channel(*args) == '{"status": null}'
+        assert _sent(mock_session_manager, (":getMIBs",)) == [expected]
+
+    @pytest.mark.parametrize(
+        "args,message",
+        [
+            (("6GHz", 36), r'The 6GHz channel must be "auto" or one of 1, 5, 9, .*, 93, got 36'),
+            (("6GHz", 37, "320MHz"), r"The 6GHz bandwidth must be one of \['80MHz', '160MHz', 'Auto'\], got '320MHz'"),
+            (("6GHz", 37, "40MHz"), "The 6GHz bandwidth must be one of"),
+        ],
+    )
+    def test_set_6ghz_channel_refuses(self, mock_session_manager: MagicMock, args: tuple, message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            self._5_pro(mock_session_manager).set_channel(*args)
+        assert _sent(mock_session_manager, (":getMIBs",)) == []
 
     @pytest.mark.parametrize(
         "answer,message",
@@ -3017,11 +3153,57 @@ class TestWifiChannel:
         svc.search_channel("5GHz")
         assert _sent(mock_session_manager, (":getMIBs",)) == [("/sysbus/NeMo/Intf/wifi0_bcm:startAutoChannelSelection", {"parameters": {}})]
 
+    def test_search_6ghz_channel(self, mock_session_manager: MagicMock) -> None:
+        self._5_pro(mock_session_manager).search_channel("6GHz")
+        assert _sent(mock_session_manager, (":getMIBs",)) == [("/sysbus/NeMo/Intf/rad6g0:startAutoChannelSelection", {"parameters": {}})]
+
     def test_search_channel_set_by_hand(self, mock_session_manager: MagicMock) -> None:
         svc = self._router(mock_session_manager)
         with pytest.raises(ValueError, match=r"The 2.4GHz channel is set by hand \(channel 6\).*set_channel\(\"2.4GHz\", \"auto\"\)"):
             svc.search_channel("2.4GHz")
         assert _sent(mock_session_manager, (":getMIBs",)) == []
+
+
+class TestWifiBand:
+    """set_band_enabled(), against an Internet Box 4 (5 GHz on wl0, 2.4 GHz on wl1) and an Internet Box 5 Pro."""
+
+    @staticmethod
+    def _router(sm: MagicMock, access_points: dict, set_answer: str = '{"status": null}') -> Wifi:
+        answers = {f"/sysbus/NeMo/Intf/{name}:setWLANConfig": set_answer for name in access_points}
+        _answering(sm, answers | {"/sysbus/NeMo/Intf/lan:getMIBs": _wlan_mibs(access_points)})
+        return _make_resource(Wifi, sm)
+
+    @pytest.mark.parametrize(
+        "access_points,band,enable,expected",
+        [
+            ({"wl0": _WL0, "wl1": _WL1}, "2.4GHz", False, _set_radio("wl1", "wifi1_bcm", PersistentEnable=False)),
+            ({"wl0": _WL0, "wl1": _WL1}, "5GHz", True, _set_radio("wl0", "wifi0_bcm", PersistentEnable=True)),
+            (_5_PRO_ACCESS_POINTS, "6GHz", False, _set_radio("vap6g0priv", "rad6g0", PersistentEnable=False)),
+            (_5_PRO_ACCESS_POINTS, "5GHz", True, _set_radio("vap5g0priv", "rad5g0", PersistentEnable=True)),
+        ],
+    )
+    def test_set_band_enabled(self, mock_session_manager: MagicMock, access_points: dict, band: str, enable: bool, expected: tuple) -> None:
+        """Only the band's radio's on switch is sent, like the web UI's switch for each band."""
+        svc = self._router(mock_session_manager, access_points)
+        assert svc.set_band_enabled(band, enable) == '{"status": null}'  # type: ignore[arg-type]
+        assert _sent(mock_session_manager, (":getMIBs",)) == [expected]
+
+    def test_unknown_band(self, mock_session_manager: MagicMock) -> None:
+        svc = self._router(mock_session_manager, _5_PRO_ACCESS_POINTS)
+        with pytest.raises(ValueError, match='band must be "2.4GHz", "5GHz" or "6GHz", got \'60GHz\''):
+            svc.set_band_enabled("60GHz", False)  # type: ignore[arg-type]
+        mock_session_manager.post.assert_not_called()
+
+    def test_band_the_router_doesnt_have(self, mock_session_manager: MagicMock) -> None:
+        svc = self._router(mock_session_manager, {"wl0": _WL0, "wl1": _WL1})
+        with pytest.raises(ValueError, match="This router has no 6GHz Wi-Fi network"):
+            svc.set_band_enabled("6GHz", True)
+        assert _sent(mock_session_manager, (":getMIBs",)) == []
+
+    def test_not_accepted(self, mock_session_manager: MagicMock) -> None:
+        svc = self._router(mock_session_manager, _5_PRO_ACCESS_POINTS, set_answer='{"status": false}')
+        with pytest.raises(ValueError, match="The router didn't accept the settings for vap6g0priv.$"):
+            svc.set_band_enabled("6GHz", False)
 
 
 _WIFI_7 = {"Enabled24GHz": "b,g,n,ax,be", "Enabled5GHz": "a,n,ac,ax,be", "Enabled6GHz": "ax,be", "SupportedStandards": "a,b,g,n,ac,ax"}

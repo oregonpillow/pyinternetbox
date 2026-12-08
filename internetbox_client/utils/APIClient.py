@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_TIMEOUT: tuple[float, float] = (5, 30)
 # Configuration backups and restores take longer: the web UI waits up to 200 s for a backup.
 TRANSFER_TIMEOUT: tuple[float, float] = (5, 200)
+# Scanning for Wi-Fi networks: an Internet Box 5 Pro took 38 s on 6 GHz and 20 s on 2.4 GHz.
+SCAN_TIMEOUT: tuple[float, float] = (5, 120)
 
 _NO_AUTH_HEADERS = {
     "Authorization": "X-Sah null",
@@ -89,6 +91,26 @@ def _resolve_ssl_verify(base_url: str, ssl_verify: bool | None) -> bool:
         )
         return False
     return True
+
+
+def resolve_timeout(timeout: float | tuple[float, float] | None) -> tuple[float, float] | None:
+    """The (connect, read) timeout: *timeout*, else ``IB_TIMEOUT``, else None for the default.
+
+    A number is the seconds to wait for each answer. Connecting keeps its short limit, so an unreachable router still
+    fails fast. A (connect, read) pair sets both, as in requests.
+    """
+    if timeout is None:
+        env = os.getenv("IB_TIMEOUT")
+        if not env:
+            return None
+        try:
+            timeout = float(env)
+        except ValueError:
+            raise ValueError(f"IB_TIMEOUT must be a number of seconds, got {env!r}") from None
+    connect, read = timeout if isinstance(timeout, (tuple, list)) else (DEFAULT_TIMEOUT[0], timeout)
+    if not all(isinstance(t, (int, float)) and math.isfinite(t) and t > 0 for t in (connect, read)):
+        raise ValueError(f"timeout must be a positive number of seconds or a (connect, read) pair of them, got {timeout!r}")
+    return (connect, read)
 
 
 def _router_errors(response: requests.Response) -> str:
@@ -348,13 +370,21 @@ class SessionManager:
             lambda context: self.session.get(url=url, headers=context.headers, cookies=context.cookies, timeout=self.timeout)
         ).text
 
-    def post(self, endpoint: str | None = None, data: Mapping[str, Any] | None = None, auth_required: bool = True) -> str:
-        """Send an HTTP POST request to the gateway."""
+    def post(
+        self,
+        endpoint: str | None = None,
+        data: Mapping[str, Any] | None = None,
+        auth_required: bool = True,
+        *,
+        timeout: float | tuple[float, float] | None = None,
+    ) -> str:
+        """Send an HTTP POST request to the gateway. timeout replaces the session's for this request."""
         url = urljoin(self.base_url, endpoint) if endpoint else self.base_url
+        timeout = self.timeout if timeout is None else timeout
         if not auth_required:
-            return _checked(self.session.post(url=url, json=data, headers=_NO_AUTH_HEADERS, timeout=self.timeout)).text
+            return _checked(self.session.post(url=url, json=data, headers=_NO_AUTH_HEADERS, timeout=timeout)).text
         return self._send(
-            lambda context: self.session.post(url=url, json=data, headers=context.headers, cookies=context.cookies, timeout=self.timeout)
+            lambda context: self.session.post(url=url, json=data, headers=context.headers, cookies=context.cookies, timeout=timeout)
         ).text
 
     def download(self, endpoint: str) -> str:
@@ -421,8 +451,17 @@ class APIClient:
     def get(self, endpoint: str | None = None, auth_required: bool = True) -> str:
         return self._sm.get(endpoint, auth_required)
 
-    def post(self, endpoint: str | None = None, data: Mapping[str, Any] | None = None, auth_required: bool = True) -> str:
-        return self._sm.post(endpoint, data, auth_required)
+    def post(
+        self,
+        endpoint: str | None = None,
+        data: Mapping[str, Any] | None = None,
+        auth_required: bool = True,
+        *,
+        timeout: float | tuple[float, float] | None = None,
+    ) -> str:
+        if timeout is None:
+            return self._sm.post(endpoint, data, auth_required)
+        return self._sm.post(endpoint, data, auth_required, timeout=timeout)
 
     def download(self, endpoint: str) -> str:
         return self._sm.download(endpoint)
