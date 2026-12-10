@@ -99,9 +99,11 @@ class TestPlainHttp:
     an Internet Box 2 serves."""
 
     @staticmethod
-    def _sm(hostname: str, answer: Callable[[requests.PreparedRequest], requests.Response | Exception]) -> SessionManager:
+    def _sm(
+        hostname: str, answer: Callable[[requests.PreparedRequest], requests.Response | Exception], ssl_verify: bool | None = False
+    ) -> SessionManager:
         """A session whose requests get answer(request): a response, or an exception to raise."""
-        sm = SessionManager(hostname=hostname, password="secret", ssl_verify=False)
+        sm = SessionManager(hostname=hostname, password="secret", ssl_verify=ssl_verify)
 
         def send(request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
             result = answer(request)
@@ -159,6 +161,22 @@ class TestPlainHttp:
         sm.post("/sysbus/NMC:get", auth_required=False)
         assert self._sent(sm) == ["https://192.0.2.1/", "https://192.0.2.1/sysbus/DNS:get", "https://192.0.2.1/sysbus/NMC:get"]
         assert sm.base_url == "https://192.0.2.1"
+
+    def test_no_certificate_warning_over_http(self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Plain HTTP has no certificate to check."""
+        monkeypatch.delenv("IB_SSL_VERIFY", raising=False)
+        sm = self._sm("http://192.0.2.1", self._internet_box_2, ssl_verify=None)
+        sm.post("/sysbus/DNS:get")
+        assert "certificate verification disabled" not in caplog.text
+
+    def test_certificate_warning_once_https_is_used(self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("IB_SSL_VERIFY", raising=False)
+        sm = self._sm("http://192.0.2.1", lambda request: _response(200), ssl_verify=None)
+        assert "certificate verification disabled" not in caplog.text
+        sm.post("/sysbus/DNS:get", auth_required=False)
+        sm.post("/sysbus/NMC:get", auth_required=False)
+        assert caplog.text.count("certificate verification disabled") == 1
+        assert sm.session.verify is False
 
     def test_the_probe_reads_only_the_headers(self) -> None:
         sm = self._sm("http://192.0.2.1", lambda request: _response(200))
@@ -231,6 +249,11 @@ class TestSslVerify:
     @pytest.mark.parametrize("host", ["192.168.0.254", "http://192.168.0.254:80", "[fe80::1]"])
     def test_ip_auto_insecure(self, host: str) -> None:
         assert SessionManager(hostname=host).session.verify is False
+
+    @pytest.mark.parametrize(("ssl_verify", "warned"), [(None, True), (False, False)])
+    def test_ip_warns_unless_told(self, caplog: pytest.LogCaptureFixture, ssl_verify: bool | None, warned: bool) -> None:
+        SessionManager(hostname="192.168.0.254", ssl_verify=ssl_verify)
+        assert ("certificate verification disabled" in caplog.text) is warned
 
     def test_explicit_overrides_ip(self) -> None:
         assert SessionManager(hostname="192.168.0.254", ssl_verify=True).session.verify is True

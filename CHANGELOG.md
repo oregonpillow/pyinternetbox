@@ -4,14 +4,19 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
+pyinternetbox works on the Internet Box 2, which only serves plain HTTP: give its address with `http://`. The exporter works on routers without a fiber port, temperature sensors or WireGuard, such as the Internet Box 2, and the Internet Box 5 Pro has a Grafana dashboard.
+
 ### Added
 
-- **Internet Box 2**: give its address with `http://`, e.g. `ibox -H http://192.168.1.1` or `IB_HOSTNAME=http://192.168.1.1`. It only serves plain HTTP, so the library uses HTTP when a router given with `http://` refuses HTTPS, and warns that the password crosses the home network unencrypted. A router that serves HTTPS, e.g. an Internet Box 4 or 5 Pro, still gets HTTPS. The CLI suggests `http://` when a router refuses HTTPS. Tested with firmware 14.40.10: see [Routers](https://oregonpillow.github.io/pyinternetbox/reference/models/#internet-box-2) for what it doesn't have.
+- **Internet Box 2**: give its address with `http://`, e.g. `ibox -H http://192.168.1.1`, `IB_HOSTNAME=http://192.168.1.1` or `InternetBoxClient(hostname="http://192.168.1.1")`, for the CLI, the exporter, the MCP server and the library. It only serves plain HTTP: when a router given with `http://` refuses HTTPS, the library uses HTTP and warns that the password crosses the home network unencrypted. A router that serves HTTPS, e.g. an Internet Box 4 or 5 Pro, still gets HTTPS, also when given with `http://`. The CLI suggests `http://` when a router refuses HTTPS. Tested with firmware 14.40.10, except the tests that interrupt the network, e.g. Wi-Fi off and on. See [Routers](https://oregonpillow.github.io/pyinternetbox/reference/models/#internet-box-2) for what it doesn't have, e.g. LEDs, temperature sensors and WireGuard, and how its Wi-Fi radios are numbered.
+- **Grafana**: a dashboard for the Internet Box 5 Pro, `Internetbox5pro.json` in the [Grafana folder](https://github.com/oregonpillow/pyinternetbox/tree/master/grafana).
 
 ### Fixed
 
-- **Exporter**: on a router without fibre, e.g. an Internet Box 2, the internet traffic metrics count the WAN port, e.g. `eth0`, in their `interface` label. They were missing.
-- **Exporter**: the `temperature`, `wireguard`, `veip` and `lan_ports` collectors no longer fail on a router without temperature sensors, WireGuard, a fibre port or a fifth Ethernet port, e.g. an Internet Box 2: they leave out those metrics. The `wifi_stations` collector skips an access point whose radio is missing.
+- The exporter counts the internet traffic of a router without a fiber port, e.g. an Internet Box 2 connected by Ethernet, on its WAN port: `internetbox_wan_rx_bytes_total` and the other internet traffic metrics name it in their `interface` label, e.g. `eth0`. They were missing. A router with a fiber port still counts `veip0`.
+- The exporter's `temperature`, `wireguard`, `veip` and `lan_ports` collectors no longer fail, with an error in the log every cycle, on a router without temperature sensors, WireGuard, a fiber port or a fifth Ethernet port, e.g. an Internet Box 2: they leave out those metrics. The `wifi_stations` collector no longer fails on an access point whose radio is off or missing, e.g. an Internet Box 2's 5 GHz radio that reported `NotPresent`: it leaves out that access point's devices.
 
 ## [0.8.0] - 2026-12-08
 
@@ -234,7 +239,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.5.0...v0.6.0

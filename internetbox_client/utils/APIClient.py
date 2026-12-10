@@ -93,25 +93,28 @@ def _is_ip_address(base_url: str) -> bool:
     return True
 
 
-def _resolve_ssl_verify(base_url: str, ssl_verify: bool | None) -> bool:
-    """Decide whether to verify TLS certificates.
+_UNVERIFIED_IP_ADDRESS = (
+    "Connecting by IP address: SSL certificate verification disabled (the certificate is only valid for "
+    "internetbox.swisscom.ch). Pass --insecure / -k (or set IB_SSL_VERIFY=false) to hide this warning."
+)
+
+
+def _resolve_ssl_verify(base_url: str, ssl_verify: bool | None) -> tuple[bool, bool]:
+    """Decide whether to verify TLS certificates, and whether to warn that they aren't.
 
     Priority: explicit argument, then ``IB_SSL_VERIFY``, then auto-detect.
     The gateway's certificate is issued for ``internetbox.swisscom.ch``, so
-    verification can never succeed when connecting by IP address.
+    verification can never succeed when connecting by IP address: that's
+    the only case that warns.
     """
     if ssl_verify is not None:
-        return ssl_verify
+        return ssl_verify, False
     env = os.getenv("IB_SSL_VERIFY")
     if env is not None:
-        return env.lower() != "false"
+        return env.lower() != "false", False
     if _is_ip_address(base_url):
-        logger.warning(
-            "Connecting by IP address: SSL certificate verification disabled (the certificate is only valid for "
-            "internetbox.swisscom.ch). Pass --insecure / -k (or set IB_SSL_VERIFY=false) to hide this warning."
-        )
-        return False
-    return True
+        return False, True
+    return True, False
 
 
 def resolve_timeout(timeout: float | tuple[float, float] | None) -> tuple[float, float] | None:
@@ -257,7 +260,11 @@ class SessionManager:
         self._http_url = _plain_http_url(hostname)
         self._scheme_lock = threading.Lock()
         self.timeout = timeout
-        ssl_verify = _resolve_ssl_verify(self.base_url, ssl_verify)
+        ssl_verify, warn = _resolve_ssl_verify(self.base_url, ssl_verify)
+        # For an http:// hostname, _choose_scheme() warns once the router turns out to serve HTTPS: plain HTTP has no certificate.
+        self._warn_unverified = warn and self._http_url is not None
+        if warn and self._http_url is None:
+            logger.warning(_UNVERIFIED_IP_ADDRESS)
         self.application_name = application_name
         self._username = username
         self._password = password
@@ -307,6 +314,8 @@ class SessionManager:
                     http_url,
                 )
                 self.base_url = http_url
+            if self._warn_unverified and self.base_url.startswith("https://"):
+                logger.warning(_UNVERIFIED_IP_ADDRESS)
             self._http_url = None
 
     def _probe(self, url: str) -> None:
