@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -24,6 +25,8 @@ from internetbox_client.utils.APIClient import (
     LoginRefusedError,
     SessionManager,
     _Context,
+    _plain_http_url,
+    connection_refused,
     normalize_hostname,
     resolve_timeout,
 )
@@ -53,6 +56,168 @@ class TestNormalizeHostname:
     def test_invalid(self, raw: str) -> None:
         with pytest.raises(ValueError):
             normalize_hostname(raw)
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("http://192.168.1.1", "http://192.168.1.1"),
+            ("HTTP://192.168.1.1:80/", "http://192.168.1.1"),
+            ("http://192.168.1.1:8080", "http://192.168.1.1:8080"),
+            ("https://192.168.1.1", None),
+            ("192.168.1.1", None),
+        ],
+    )
+    def test_plain_http_address(self, raw: str, expected: str | None) -> None:
+        assert _plain_http_url(raw) == expected
+
+
+def _refused_error() -> requests.ConnectionError:
+    """The error requests raises when nothing listens on the port, as on HTTPS's on an Internet Box 2."""
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    try:
+        requests.get(f"http://127.0.0.1:{port}/", timeout=5)
+    except requests.ConnectionError as error:
+        return error
+    raise AssertionError(f"port {port} answered")
+
+
+class TestConnectionRefused:
+    def test_refused(self) -> None:
+        assert connection_refused(_refused_error())
+
+    @pytest.mark.parametrize(
+        "error", [requests.ConnectionError(), requests.ConnectionError("reset"), requests.exceptions.ConnectTimeout("timed out")]
+    )
+    def test_other_errors(self, error: requests.ConnectionError) -> None:
+        assert not connection_refused(error)
+
+
+class TestPlainHttp:
+    """An http:// hostname uses HTTPS if the router serves it, as an Internet Box 4 and 5 Pro do, else plain HTTP, all
+    an Internet Box 2 serves."""
+
+    @staticmethod
+    def _sm(hostname: str, answer: Callable[[requests.PreparedRequest], requests.Response | Exception]) -> SessionManager:
+        """A session whose requests get answer(request): a response, or an exception to raise."""
+        sm = SessionManager(hostname=hostname, password="secret", ssl_verify=False)
+
+        def send(request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+            result = answer(request)
+            if isinstance(result, Exception):
+                raise result
+            result.raw = MagicMock()  # the probe closes its answer
+            return result
+
+        sm.session.send = MagicMock(side_effect=send)
+        return sm
+
+    @staticmethod
+    def _sent(sm: SessionManager) -> list[str]:
+        return [call.args[0].url for call in sm.session.send.call_args_list]
+
+    @staticmethod
+    def _internet_box_2(request: requests.PreparedRequest) -> requests.Response | Exception:
+        if request.url.startswith("https://"):
+            return _refused_error()
+        if request.url.endswith("/ws"):
+            return _login_response("ctx-1")
+        return _response(200, b'{"status": "ok"}')
+
+    def test_a_router_without_https_is_used_over_http(self, caplog: pytest.LogCaptureFixture) -> None:
+        sm = self._sm("http://192.0.2.1", self._internet_box_2)
+        assert sm.post("/sysbus/DNS:get") == '{"status": "ok"}'
+        assert sm.get("/sysbus/NMC/Guest") == '{"status": "ok"}'
+        # The password is only sent once HTTPS was refused.
+        assert self._sent(sm) == [
+            "https://192.0.2.1/",
+            "http://192.0.2.1/",
+            "http://192.0.2.1/ws",
+            "http://192.0.2.1/sysbus/DNS:get",
+            "http://192.0.2.1/sysbus/NMC/Guest",
+        ]
+        assert (sm.base_url, sm.auth_url) == ("http://192.0.2.1", "http://192.0.2.1/ws")
+        assert "doesn't serve HTTPS" in caplog.text
+
+    def test_file_transfers_too(self) -> None:
+        sm = self._sm("http://192.0.2.1:8080", self._internet_box_2)
+        sm.download("/backup")
+        sm.upload("/restore", "restore", "internetbox.cfg", b"QUJD\n")
+        assert self._sent(sm)[-2:] == ["http://192.0.2.1:8080/backup?context=ctx-1", "http://192.0.2.1:8080/restore"]
+
+    def test_logging_in_first(self) -> None:
+        """The exporter logs in before its first request."""
+        sm = self._sm("http://192.0.2.1", self._internet_box_2)
+        sm._ensure_authenticated()
+        assert self._sent(sm) == ["https://192.0.2.1/", "http://192.0.2.1/", "http://192.0.2.1/ws"]
+
+    def test_a_router_with_https_keeps_it(self) -> None:
+        """An Internet Box 4 or 5 Pro given as http://, e.g. from a browser's address bar."""
+        sm = self._sm("http://192.0.2.1", lambda request: _response(200))
+        sm.post("/sysbus/DNS:get", auth_required=False)
+        sm.post("/sysbus/NMC:get", auth_required=False)
+        assert self._sent(sm) == ["https://192.0.2.1/", "https://192.0.2.1/sysbus/DNS:get", "https://192.0.2.1/sysbus/NMC:get"]
+        assert sm.base_url == "https://192.0.2.1"
+
+    def test_the_probe_reads_only_the_headers(self) -> None:
+        sm = self._sm("http://192.0.2.1", lambda request: _response(200))
+        sm.post("/sysbus/DNS:get", auth_required=False)
+        probe = sm.session.send.call_args_list[0].kwargs
+        assert (probe["stream"], probe["allow_redirects"]) == (True, False)
+
+    def test_a_certificate_error_keeps_https(self) -> None:
+        answers = iter([requests.exceptions.SSLError("certificate verify failed"), _response(200), _response(200)])
+        sm = self._sm("http://192.0.2.1", lambda request: next(answers))
+        sm.post("/sysbus/DNS:get", auth_required=False)
+        sm.post("/sysbus/DNS:get", auth_required=False)
+        assert self._sent(sm) == ["https://192.0.2.1/", "https://192.0.2.1/sysbus/DNS:get", "https://192.0.2.1/sysbus/DNS:get"]
+
+    def test_a_router_that_does_not_answer_is_asked_again(self) -> None:
+        answers = iter([requests.exceptions.ConnectTimeout("timed out"), _response(200), _response(200)])
+        sm = self._sm("http://192.0.2.1", lambda request: next(answers))
+        with pytest.raises(requests.exceptions.ConnectTimeout):
+            sm.post("/sysbus/DNS:get", auth_required=False)
+        sm.post("/sysbus/DNS:get", auth_required=False)
+        assert self._sent(sm) == ["https://192.0.2.1/", "https://192.0.2.1/", "https://192.0.2.1/sysbus/DNS:get"]
+
+    def test_refused_on_both_raises_and_asks_again(self) -> None:
+        refused = _refused_error()
+        sm = self._sm("http://192.0.2.1", lambda request: refused)
+        for _ in range(2):
+            with pytest.raises(requests.ConnectionError):
+                sm.post("/sysbus/DNS:get")
+        assert self._sent(sm) == ["https://192.0.2.1/", "http://192.0.2.1/"] * 2
+        assert sm.base_url == "https://192.0.2.1"
+
+    @pytest.mark.parametrize("hostname", ["192.0.2.1", "https://192.0.2.1"])
+    def test_other_hostnames_never_use_http(self, hostname: str) -> None:
+        refused = _refused_error()
+        sm = self._sm(hostname, lambda request: refused)
+        with pytest.raises(requests.ConnectionError):
+            sm.post("/sysbus/DNS:get", auth_required=False)
+        assert self._sent(sm) == ["https://192.0.2.1/sysbus/DNS:get"]
+
+    def test_threads_ask_once(self) -> None:
+        probing, finish_probe = threading.Event(), threading.Event()
+
+        def slow_probe(request: requests.PreparedRequest) -> requests.Response:
+            if request.url == "https://192.0.2.1/":
+                probing.set()
+                finish_probe.wait(5)
+            return _response(200)
+
+        sm = self._sm("http://192.0.2.1", slow_probe)
+        first = threading.Thread(target=sm.post, args=("/sysbus/DNS:get",), kwargs={"auth_required": False})
+        first.start()
+        probing.wait(5)
+        second = threading.Thread(target=sm.post, args=("/sysbus/NMC:get",), kwargs={"auth_required": False})
+        second.start()
+        time.sleep(0.1)  # the second thread waits for the first one's probe
+        finish_probe.set()
+        first.join(5)
+        second.join(5)
+        assert self._sent(sm).count("https://192.0.2.1/") == 1
 
 
 class TestSslVerify:

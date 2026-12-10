@@ -1,3 +1,5 @@
+import json
+
 from internetbox_client.utils.APIClient import APIClient
 
 
@@ -66,6 +68,12 @@ class Sysbus(APIClient):
         """
         data = {"parameters": {}}
         return self.post(f"/sysbus/NeMo/Intf/{interface}:getNetDevStats", data)
+
+    def _net_devices(self, interface: str = "data") -> list[str]:
+        """The network devices below interface, from the top down, e.g. ["vlan_data", "eth0"] below "data", the internet
+        connection, on an Internet Box 2 connected by Ethernet: the lowest, eth0, is its WAN port."""
+        data = {"parameters": {"flag": "netdev", "traverse": "down"}}
+        return json.loads(self.post(f"/sysbus/NeMo/Intf/{interface}:getIntfs", data)).get("status") or []
 
     def netmaster(self) -> str:
         """Get NetMaster status."""

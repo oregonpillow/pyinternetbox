@@ -41,6 +41,8 @@ export IB_PASSWORD=secret
 
 Or give them to each command, before the command's group: `ibox -H 192.168.1.1 -p secret wifi summary`. Some functions work without the password: see [Usage without a password](reference/without-password.md).
 
+An Internet Box 2 only serves plain HTTP: give its address with `http://`, e.g. `IB_HOSTNAME=http://192.168.1.1`. The password then crosses your home network unencrypted. Other routers given with `http://` still get HTTPS.
+
 ## CLI usage
 
 **with uv** (from source)

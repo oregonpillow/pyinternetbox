@@ -34,13 +34,9 @@ _NO_AUTH_HEADERS = {
 }
 
 
-def normalize_hostname(hostname: str) -> str:
-    """Return ``https://host[:port]`` for any user-supplied hostname.
-
-    Adds a missing scheme, upgrades ``http://`` to ``https://`` (the gateway
-    does not serve the API over plain HTTP) and drops any path, query or
-    trailing slash.
-    """
+def _split_hostname(hostname: str) -> tuple[str, str, int | None]:
+    """The scheme, host and port of a user-supplied hostname, e.g. ("http", "192.168.1.1", None). Without a scheme:
+    https. Port 80 of an http:// hostname is left out."""
     raw = hostname.strip()
     if "://" not in raw:
         raw = f"https://{raw}"
@@ -51,17 +47,42 @@ def normalize_hostname(hostname: str) -> str:
         host = f"[{host}]"
     port = parts.port
 
-    if scheme == "http":
-        logger.warning("The Internet Box API is only served over HTTPS; using https:// instead of http://.")
-        scheme = "https"
-        if port == 80:
-            port = None
-    elif scheme != "https":
-        raise ValueError(f"Unsupported URL scheme {parts.scheme!r} in hostname {hostname!r}; use https://.")
-
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme {parts.scheme!r} in hostname {hostname!r}; use https:// or http://.")
     if not host:
         raise ValueError(f"Invalid hostname {hostname!r}.")
-    return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+    return scheme, host, None if scheme == "http" and port == 80 else port
+
+
+def normalize_hostname(hostname: str) -> str:
+    """Return ``https://host[:port]`` for any user-supplied hostname.
+
+    Adds a missing scheme, turns ``http://`` into ``https://`` and drops any
+    path, query or trailing slash. For an ``http://`` hostname,
+    :class:`SessionManager` switches to plain HTTP if the router doesn't
+    serve HTTPS, e.g. an Internet Box 2.
+    """
+    _, host, port = _split_hostname(hostname)
+    return f"https://{host}:{port}" if port else f"https://{host}"
+
+
+def _plain_http_url(hostname: str) -> str | None:
+    """``http://host[:port]`` for an ``http://`` hostname, else None."""
+    scheme, host, port = _split_hostname(hostname)
+    if scheme != "http":
+        return None
+    return f"http://{host}:{port}" if port else f"http://{host}"
+
+
+def connection_refused(error: requests.ConnectionError) -> bool:
+    """Whether the router refused the connection: nothing listens on the port, e.g. HTTPS's on an Internet Box 2."""
+    cause = error.args[0] if error.args else None
+    cause = getattr(cause, "reason", cause)
+    while isinstance(cause, BaseException):
+        if isinstance(cause, ConnectionRefusedError):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def _is_ip_address(base_url: str) -> bool:
@@ -214,6 +235,12 @@ class SessionManager:
 
     Supports the context-manager protocol so sessions are automatically
     closed on exit.
+
+    For an ``http://`` hostname, the first request finds out whether the
+    router serves HTTPS, as an Internet Box 4 and 5 Pro do, and uses it if it
+    does. If the router refuses HTTPS but answers HTTP, as an Internet Box 2
+    does, ``base_url`` becomes the ``http://`` address: the password then
+    crosses the home network unencrypted. Any other hostname uses HTTPS only.
     """
 
     def __init__(
@@ -226,6 +253,9 @@ class SessionManager:
         timeout: float | tuple[float, float] = DEFAULT_TIMEOUT,
     ) -> None:
         self.base_url = normalize_hostname(hostname)
+        # The plain HTTP address of an http:// hostname, until the first request has found out whether the router serves HTTPS.
+        self._http_url = _plain_http_url(hostname)
+        self._scheme_lock = threading.Lock()
         self.timeout = timeout
         ssl_verify = _resolve_ssl_verify(self.base_url, ssl_verify)
         self.application_name = application_name
@@ -241,10 +271,47 @@ class SessionManager:
         # another thread has logged in again, which would then delete the new session's cookie.
         self.session.cookies.set_policy(_NoCookies())
         self._context: _Context | None = None
-        self.auth_url = urljoin(self.base_url, "ws")
         # Held while logging in, so threads sharing the session log in once instead of replacing each other's session.
         self._login_lock = threading.Lock()
         self._refused: requests.Response | None = None  # the answer to a refused password, which isn't sent again
+
+    @property
+    def auth_url(self) -> str:
+        return urljoin(self.base_url, "ws")
+
+    def _choose_scheme(self) -> None:
+        """For an http:// hostname, before the first request: keep HTTPS if the router serves it, else use plain HTTP.
+
+        Only a refused HTTPS connection switches to HTTP, and only if the router then answers HTTP. A router that doesn't
+        answer keeps HTTPS for now and is asked again on the next request. A certificate error means the router serves
+        HTTPS, so it keeps HTTPS for good.
+        """
+        if self._http_url is None:
+            return
+        with self._scheme_lock:
+            if (http_url := self._http_url) is None:
+                return
+            try:
+                self._probe(self.base_url)
+            except requests.exceptions.SSLError:
+                pass  # The request that follows reports the certificate problem.
+            except requests.ConnectionError as error:
+                if not connection_refused(error):
+                    raise
+                try:
+                    self._probe(http_url)
+                except requests.ConnectionError:
+                    raise error from None
+                logger.warning(
+                    "The router at %s doesn't serve HTTPS: using plain HTTP, so the password crosses the home network unencrypted.",
+                    http_url,
+                )
+                self.base_url = http_url
+            self._http_url = None
+
+    def _probe(self, url: str) -> None:
+        """Connect to url and read only the answer's status and headers, not e.g. the web UI's 400 KB page."""
+        self.session.get(url, timeout=self.timeout, stream=True, allow_redirects=False).close()
 
     @property
     def context_id(self) -> str | None:
@@ -268,6 +335,7 @@ class SessionManager:
         """
         if self._refused is not None:
             raise LoginRefusedError(response=self._refused)
+        self._choose_scheme()
 
         login_data = {
             "service": "sah.Device.Information",
@@ -363,6 +431,7 @@ class SessionManager:
 
     def get(self, endpoint: str | None = None, auth_required: bool = True) -> str:
         """Send an HTTP GET request to the gateway."""
+        self._choose_scheme()
         url = urljoin(self.base_url, endpoint) if endpoint else self.base_url
         if not auth_required:
             return _checked(self.session.get(url=url, headers=_NO_AUTH_HEADERS, timeout=self.timeout)).text
@@ -379,6 +448,7 @@ class SessionManager:
         timeout: float | tuple[float, float] | None = None,
     ) -> str:
         """Send an HTTP POST request to the gateway. timeout replaces the session's for this request."""
+        self._choose_scheme()
         url = urljoin(self.base_url, endpoint) if endpoint else self.base_url
         timeout = self.timeout if timeout is None else timeout
         if not auth_required:
@@ -389,6 +459,7 @@ class SessionManager:
 
     def download(self, endpoint: str) -> str:
         """Download a file the way the web UI does: a GET request with the session's context ID as a query parameter."""
+        self._choose_scheme()
         url = urljoin(self.base_url, endpoint)
         return self._send(
             lambda context: self.session.get(
@@ -398,6 +469,7 @@ class SessionManager:
 
     def upload(self, endpoint: str, field: str, filename: str, content: bytes) -> str:
         """Upload a file the way the web UI's forms do: multipart/form-data, with the session's context ID first."""
+        self._choose_scheme()
         url = urljoin(self.base_url, endpoint)
         return self._send(
             lambda context: self.session.post(

@@ -50,6 +50,17 @@ def _error_codes(error: requests.HTTPError) -> set[int]:
         return set()
 
 
+def _read_if_there(read: Callable[[], str]) -> dict | None:
+    """read()'s answer, or None if the router doesn't have what it reads: HTTP 404, e.g. an Internet Box 2's answer
+    for its temperature sensors, WireGuard, veip0 or a fifth Ethernet port, none of which it has."""
+    try:
+        return json.loads(read())
+    except requests.HTTPError as error:
+        if error.response is not None and error.response.status_code == 404:
+            return None
+        raise
+
+
 def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient) -> None:
     """Register all metric collectors with *collector*.
 
@@ -236,7 +247,9 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     # ── Temperature sensors ──────────────────────────────────────────
     @collector.register_collector
     def collect_temperature(col: InternetBoxCollector) -> None:
-        data = json.loads(client.temperature.sensor())
+        data = _read_if_there(client.temperature.sensor)
+        if data is None:
+            return
         for sensor_name, sensor in data.get("status", {}).items():
             # An Internet Box 5 Pro's sensors of radios that are off read -274 °C, below absolute zero.
             if sensor["Value"] < -273.15:
@@ -280,13 +293,17 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
 
         return collect_or_forget
 
+    def radio_up(radio: str) -> bool:
+        """Whether the radio is on: RadioStatus "Up" in wifi.radio(). Unknown radios count as on."""
+        return not radio or (json.loads(client.wifi.radio(radio)).get("status") or {}).get("RadioStatus") == "Up"
+
     def read_radio(read: Callable[[str], str], radio: str) -> dict:
         """read(radio)'s answer, or {} if the radio is off: the router then answers getLatestPower and getSpectrumInfo
         with an error (seen on an Internet Box 5 Pro)."""
         try:
             return json.loads(read(radio))
         except requests.HTTPError:
-            if (json.loads(client.wifi.radio(radio)).get("status") or {}).get("RadioStatus") == "Up":
+            if radio_up(radio):
                 raise
             return {}
 
@@ -544,7 +561,9 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     @collector.register_collector
     def collect_lan_ports(col: InternetBoxCollector) -> None:
         for port_id in range(5):
-            data = json.loads(client.lan.ethernet_port(port=port_id))
+            data = _read_if_there(functools.partial(client.lan.ethernet_port, port=port_id))
+            if data is None:  # e.g. ETH4 on an Internet Box 2, which has ETH0 to ETH3
+                continue
             port = data.get("status", {})
             labels = {
                 "Name": port["Name"],
@@ -600,7 +619,9 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     # ── WireGuard ───────────────────────────────────────────
     @collector.register_collector
     def collect_wireguard(col: InternetBoxCollector) -> None:
-        data = json.loads(client.wireguard.server_status())
+        data = _read_if_there(client.wireguard.server_status)
+        if data is None:
+            return
         for key, server in data.get("status", {}).items():
             if not server:  # skip empty entries like "WireGuard.Server."
                 continue
@@ -641,8 +662,8 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     # ── VEIP (XGS-PON optical interface) ────────────────────────────
     @collector.register_collector
     def collect_veip(col: InternetBoxCollector) -> None:
-        data = json.loads(client.sysbus.veip())
-        veip = data.get("status", {})
+        data = _read_if_there(client.sysbus.veip)
+        veip = (data or {}).get("status", {})
         if not veip:
             return
         labels = {"name": veip["Name"], "pon_mode": veip["PonMode"], "serial_number": veip["SerialNumber"]}
@@ -717,10 +738,19 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
 
     @collector.register_collector
     def collect_wan_traffic(col: InternetBoxCollector) -> None:
-        stats = net_dev_stats("veip0")
+        interface = "veip0"
+        stats = net_dev_stats(interface)
+        # A router without veip0 has no fiber port, e.g. an Internet Box 2: its internet traffic is counted on the lowest
+        # network device below the internet connection, e.g. eth0, its Ethernet WAN port.
+        if not stats and _read_if_there(client.sysbus.veip) is None:
+            found = client.sysbus._net_devices("data")
+            if not found:
+                return
+            interface = found[-1]
+            stats = net_dev_stats(interface)
         if not stats:
             return
-        labels = {"interface": "veip0"}
+        labels = {"interface": interface}
         col.update_counter(
             name="internetbox_wan_rx_bytes",
             value=stats["RxBytes"],
@@ -834,8 +864,15 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
     @collector.register_collector
     @finds_wifi
     def collect_wifi_stations(col: InternetBoxCollector) -> None:
-        for name, (band, _, _) in wifi_access_points().items():
-            for station in json.loads(client.wifi.station_stats(name)).get("status") or []:
+        for name, (band, radio, _) in wifi_access_points().items():
+            try:
+                stations = json.loads(client.wifi.station_stats(name)).get("status") or []
+            except requests.HTTPError:
+                # An Internet Box 2 has no station list for an access point on a radio that's missing ("NotPresent").
+                if radio_up(radio):
+                    raise
+                continue
+            for station in stations:
                 # The list keeps devices that left, with the counts of their last connection.
                 if not station.get("Active"):
                     continue

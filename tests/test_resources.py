@@ -2218,6 +2218,15 @@ class TestSysbus:
         svc.net_dev_stats("bridge")
         assert mock_session_manager.post.call_args[0][0] == "/sysbus/NeMo/Intf/bridge:getNetDevStats"
 
+    def test_net_devices(self, mock_session_manager: MagicMock) -> None:
+        mock_session_manager.post.return_value = '{"status": ["vlan_data", "eth0"]}'
+        svc = _make_resource(Sysbus, mock_session_manager)
+        assert svc._net_devices() == ["vlan_data", "eth0"]
+        assert mock_session_manager.post.call_args[0][:2] == (
+            "/sysbus/NeMo/Intf/data:getIntfs",
+            {"parameters": {"flag": "netdev", "traverse": "down"}},
+        )
+
 
 # ── Scheduler ─────────────────────────────────────────────────────────
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import operator
 import re
+import socket
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -303,6 +304,18 @@ def test_login_errors_are_explained(client: MagicMock, error: Exception, message
     result = runner.invoke(cli.app, ["-H", "192.168.1.1", "wifi", "status"])
     assert result.exit_code == 1
     assert message in result.output
+
+
+@pytest.mark.parametrize(("scheme", "hint"), [("", True), ("https://", True), ("http://", False)])
+def test_refused_https_suggests_http(scheme: str, hint: bool) -> None:
+    """An Internet Box 2 refuses HTTPS: only an address with http:// uses plain HTTP."""
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    result = runner.invoke(cli.app, ["-H", f"{scheme}127.0.0.1:{port}", "-k", "devices", "info"])
+    assert result.exit_code == 1
+    assert "Could not connect" in result.output
+    assert ("give its address with http://" in result.output) is hint
 
 
 # Commands that ask for confirmation: CLI arguments, the question, and the call they make.

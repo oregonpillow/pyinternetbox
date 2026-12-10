@@ -2,13 +2,13 @@
 
 ## Supported models
 
-| **Model**          | **Tested** | **Notes**                                                                                                         |
-| ------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------- |
-| Internet Box 2     | No         | Expected to work partially                                                                                        |
-| Internet Box 3     | No         | Expected to work partially                                                                                        |
-| Internet Box 4     | ✅         | Tested with version 0.7.0 (firmware 15.21.36). The features added since were tested on an Internet Box 5 Pro only |
-| Internet Box 5     | No         | Expected to work                                                                                                  |
-| Internet Box 5 Pro | ✅         | Tested (firmware 15.21.34), with a few differences: [see below](#internet-box-4-and-5-pro-differences)            |
+| **Model**          | **Tested** | **Notes**                                                                                                                |
+| ------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Internet Box 2     | ✅         | Tested (firmware 14.40.10). Give its address with `http://`, and some services are missing: [see below](#internet-box-2) |
+| Internet Box 3     | No         | Expected to work partially                                                                                               |
+| Internet Box 4     | ✅         | Tested with version 0.7.0 (firmware 15.21.36). The features added since were tested on an Internet Box 5 Pro only        |
+| Internet Box 5     | No         | Expected to work                                                                                                         |
+| Internet Box 5 Pro | ✅         | Tested (firmware 15.21.34), with a few differences: [see below](#internet-box-4-and-5-pro-differences)                   |
 
 To check your model run `ibox devices info`. Submit a PR if you have a model not listed here.
 
@@ -104,6 +104,18 @@ Found with this library on an Internet Box 4 with firmware 15.21.36 and an Inter
 | Home security agent (`security.home_security_status()`)                   | ✅                                                                                                                | ✅ (HTTP 404 on firmware 15.10.20)                                                                                                                                                                                                                                                                       |
 | MultipathTCP (`sysbus.multipath_tcp()`)                                   | ✅                                                                                                                | HTTP 404                                                                                                                                                                                                                                                                                                 |
 | Mobile internet backup's devices (`wwan.device()`, `device_results()`)    | ✅                                                                                                                | HTTP 404                                                                                                                                                                                                                                                                                                 |
+
+## Internet Box 2
+
+Found with this library on an Internet Box 2 with firmware 14.40.10. It reports itself as `SG2-NP-00`, made by Askey, hardware version 2.6. The read-only E2E tests and those that change settings without interrupting the network were run. Wi-Fi off and on, channels and the other tests that interrupt the network were not.
+
+- **HTTP only**: it serves its web interface and API over plain HTTP, and refuses HTTPS. Give its address with `http://`, e.g. `ibox -H http://192.168.1.1` or `IB_HOSTNAME=http://192.168.1.1`. The library then uses plain HTTP and warns that the password crosses the home network unencrypted. A router given with `http://` that serves HTTPS, e.g. an Internet Box 4, still gets HTTPS.
+- **Missing** (HTTP 404): the LEDs, temperature sensors, WireGuard, the fibre port (`veip0`), `sysbus.gpio()`, `mitigation.status()`, `dect.ringtone()`, `nmc.orientation()` and the `security` group. The exporter leaves out their metrics.
+- **Refused even to the admin account** (HTTP 401): `history.backup_entries()`, `history.upgrade_entries()`, `dhcp.ipv6_prefix_leases()` and `webui.release_notes()`.
+- **Ethernet ports**: `ETH0` to `ETH3`, no `ETH4`. Connected to the internet by Ethernet, it counts the internet traffic on `eth0`, its WAN port, and the exporter reads it there.
+- **Wi-Fi radios**: `wifi0_bcm` is 2.4 GHz and `wifi1_bcm` 5 GHz, the other way round from an Internet Box 4, so `ibox wifi radio 0` is 2.4 GHz. The access points are `wl0` (2.4 GHz), `wl1` (5 GHz) and `wlguest2` for the guest Wi-Fi. On the box tested, the 5 GHz radio reported `NotPresent`, so only 2.4 GHz was tested.
+- **Transmit power**: the 2.4 GHz radio's was `-1`, which `wifi.power()` doesn't offer.
+- **Log file**: after `debug.save_log_file()`, `debug.status()` took several minutes to show `"FileStatus": "Ready"`.
 
 ## Your router's hardware
 

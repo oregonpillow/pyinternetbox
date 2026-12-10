@@ -16,7 +16,7 @@ import requests
 import typer
 
 from internetbox_client import PROJECT_NAME, PROJECT_URL, __version__
-from internetbox_client.utils.APIClient import APIClient, LoginBlockedError, LoginRefusedError
+from internetbox_client.utils.APIClient import APIClient, LoginBlockedError, LoginRefusedError, connection_refused
 from internetbox_client.utils.confirmations import QUESTIONS
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ def _version_callback(value: bool) -> None:
 @app.callback()
 def main(
     hostname: Annotated[
-        str, typer.Option("--host", "-H", envvar="IB_HOSTNAME", help="Router hostname or IP.")
+        str, typer.Option("--host", "-H", envvar="IB_HOSTNAME", help="Router hostname or IP. http:// for an Internet Box 2.")
     ] = "https://internetbox.swisscom.ch",
     password: Annotated[str, typer.Option("--password", "-p", envvar="IB_PASSWORD", help="Router admin password.")] = "",
     username: Annotated[str, typer.Option("--username", "-u", envvar="IB_USERNAME", help="Router admin username.")] = "admin",
@@ -95,6 +95,10 @@ _LOGIN_REFUSED = (
     "The router at {host} refused the login. Check the password (IB_PASSWORD or --password) "
     "and the user name (IB_USERNAME or --username, default admin)."
 )
+_HTTP_HINT = (
+    "The router refused HTTPS. If it only serves HTTP, e.g. an Internet Box 2, give its address with http://, "
+    "e.g. --host http://192.168.1.1."
+)
 
 
 def _login_blocked(exc: LoginBlockedError) -> str:
@@ -115,7 +119,10 @@ def _friendly_errors() -> Iterator[None]:
     except requests.exceptions.ReadTimeout:
         _fail(f"{_hostname} accepted the connection but did not answer in time.", hint=True)
     except requests.exceptions.ConnectionError as exc:
-        _fail(f"Could not connect to {_hostname}: {exc}", hint=True)
+        message = f"Could not connect to {_hostname}: {exc}"
+        if connection_refused(exc) and not _hostname.strip().lower().startswith("http://"):
+            message += f"\n\n{_HTTP_HINT}"
+        _fail(message, hint=True)
     except requests.exceptions.HTTPError as exc:  # the message ends with the router's reasons, if it gave any
         _fail(f"The router rejected the request: {exc}")
     except ValueError as exc:  # invalid input caught by a resource method, e.g. a malformed MAC address

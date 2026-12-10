@@ -4,6 +4,15 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+### Added
+
+- **Internet Box 2**: give its address with `http://`, e.g. `ibox -H http://192.168.1.1` or `IB_HOSTNAME=http://192.168.1.1`. It only serves plain HTTP, so the library uses HTTP when a router given with `http://` refuses HTTPS, and warns that the password crosses the home network unencrypted. A router that serves HTTPS, e.g. an Internet Box 4 or 5 Pro, still gets HTTPS. The CLI suggests `http://` when a router refuses HTTPS. Tested with firmware 14.40.10: see [Routers](https://oregonpillow.github.io/pyinternetbox/reference/models/#internet-box-2) for what it doesn't have.
+
+### Fixed
+
+- **Exporter**: on a router without fibre, e.g. an Internet Box 2, the internet traffic metrics count the WAN port, e.g. `eth0`, in their `interface` label. They were missing.
+- **Exporter**: the `temperature`, `wireguard`, `veip` and `lan_ports` collectors no longer fail on a router without temperature sensors, WireGuard, a fibre port or a fifth Ethernet port, e.g. an Internet Box 2: they leave out those metrics. The `wifi_stations` collector skips an access point whose radio is missing.
+
 ## [0.8.0] - 2026-12-08
 
 pyinternetbox works on the Internet Box 5 Pro, Swisscom's Wi-Fi 7 router: its 6 GHz Wi-Fi has settings of its own, each band can be turned on or off, and the exporter finds the radios and access points a router has. A new timeout option sets how long to wait for the router's answers.

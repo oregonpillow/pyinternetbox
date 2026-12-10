@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import operator
+from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import pytest
@@ -450,13 +451,109 @@ def test_wan_packet_counters() -> None:
 
 
 def test_wan_traffic_without_fiber() -> None:
-    """An Internet Box 5 Pro without a fiber connection has no counters for veip0."""
+    """An Internet Box 5 Pro without a fiber connection has no counters for veip0, though it has veip0."""
     client = _client()
     client.sysbus.net_dev_stats.side_effect = _router_error(404, [{**_NOT_BOUND[0], "info": "veip0"}, _NOT_BOUND[1]])
+    client.sysbus.veip.return_value = json.dumps({"status": {"Name": "veip0", "Enable": True}})
     col = _collector(client, "collect_wan_traffic")
     col._run_callbacks()
     assert _samples(col) == {}
     assert 'internetbox_exporter_collector_success{collector="wan_traffic"} 1.0' in _metrics_text(col)
+    client.sysbus._net_devices.assert_not_called()
+
+
+def _not_found(info: str) -> requests.HTTPError:
+    """An Internet Box 2's answer for something it doesn't have, e.g. veip0, as it has no fiber port."""
+    return _router_error(404, [{"error": 196618, "description": "Object or parameter not found", "info": info}])
+
+
+def _internet_box_2_net_dev_stats(interface: str) -> str:
+    if interface == "veip0":
+        raise _not_found("NeMo/Intf/veip0")
+    return json.dumps({"status": _NETDEV})
+
+
+def test_wan_traffic_without_a_fiber_port() -> None:
+    """An Internet Box 2 connected by Ethernet: its internet traffic goes through eth0."""
+    client = _client()
+    client.sysbus.net_dev_stats.side_effect = _internet_box_2_net_dev_stats
+    client.sysbus.veip.side_effect = _not_found("NeMo/Intf/veip0")
+    client.sysbus._net_devices.return_value = ["vlan_data", "eth0"]
+    col = _collector(client, "collect_wan_traffic")
+    col._run_callbacks()
+    samples = _samples(col)
+    assert samples['internetbox_wan_rx_bytes_total{interface="eth0"}'] == 283722747646
+    assert samples['internetbox_wan_rx_packets_total{interface="eth0"}'] == 260208340
+    client.sysbus._net_devices.assert_called_once_with("data")
+
+
+def test_wan_traffic_without_a_network_device() -> None:
+    client = _client()
+    client.sysbus.net_dev_stats.side_effect = _internet_box_2_net_dev_stats
+    client.sysbus.veip.side_effect = _not_found("NeMo/Intf/veip0")
+    client.sysbus._net_devices.return_value = []
+    col = _collector(client, "collect_wan_traffic")
+    col._run_callbacks()
+    assert _samples(col) == {}
+    assert 'internetbox_exporter_collector_success{collector="wan_traffic"} 1.0' in _metrics_text(col)
+
+
+def _ethernet_port(port: int) -> str:
+    """Devices.Device.ETH<port> on an Internet Box 2 with a device on ETH3, shortened: ETH0 to ETH3, no ETH4."""
+    if port == 4:
+        raise _not_found("Devices.Device.ETH4")
+    active = port == 3
+    return json.dumps(
+        {
+            "status": {
+                "Name": f"ETH{port}",
+                "Active": active,
+                "MaxBitRateSupported": 1000,
+                "CurrentBitRate": 1000 if active else 0,
+                "PortState": "forwarding" if active else "disabled",
+                "CurrentDuplexMode": "Full" if active else "",
+            }
+        }
+    )
+
+
+class TestWhatTheRouterDoesNotHave:
+    """An Internet Box 2 has no fiber port, temperature sensors, WireGuard nor ETH4: it answers HTTP 404."""
+
+    def test_lan_ports(self) -> None:
+        client = _client()
+        client.lan.ethernet_port.side_effect = _ethernet_port
+        col = _collector(client, "collect_lan_ports")
+        col._run_callbacks()
+        active = {
+            sample.split('Name="')[1].split('"')[0]: value for sample, value in _samples(col).items() if "_lan_port_active{" in sample
+        }
+        assert active == {"ETH0": 0, "ETH1": 0, "ETH2": 0, "ETH3": 1}
+        assert 'internetbox_exporter_collector_success{collector="lan_ports"} 1.0' in _metrics_text(col)
+
+    @pytest.mark.parametrize(
+        ("collector", "read"),
+        [
+            ("collect_temperature", lambda client: client.temperature.sensor),
+            ("collect_wireguard", lambda client: client.wireguard.server_status),
+            ("collect_veip", lambda client: client.sysbus.veip),
+        ],
+    )
+    def test_left_out(self, collector: str, read: Callable[[MagicMock], MagicMock]) -> None:
+        client = _client()
+        read(client).side_effect = _not_found("Temperature/Sensor")
+        col = _collector(client, collector)
+        col._run_callbacks()
+        assert _samples(col) == {}
+        assert f'internetbox_exporter_collector_success{{collector="{collector.removeprefix("collect_")}"}} 1.0' in _metrics_text(col)
+        client.wireguard.clients.assert_not_called()
+
+    def test_other_errors_still_fail(self) -> None:
+        client = _client()
+        client.lan.ethernet_port.side_effect = _router_error(500, [{"error": 13, "description": "Permission denied"}])
+        col = _collector(client, "collect_lan_ports")
+        col._run_callbacks()
+        assert 'internetbox_exporter_collector_success{collector="lan_ports"} 0.0' in _metrics_text(col)
 
 
 # wifi._access_points() on an Internet Box 4 and an Internet Box 5 Pro: the Wi-Fi's and the guest Wi-Fi's access
@@ -708,6 +805,33 @@ class TestWifiAccessPointMetrics:
         col = _collector(self._client(), "collect_wifi_stations")
         col._run_callbacks()
         assert _samples(col)['internetbox_wifi_station_tx_errors_total{MAC="AA:AA:AA:AA:AA:02",Name="",band="5GHz",interface="wl0"}'] == 5
+
+    @pytest.mark.parametrize(("radio_status", "success"), [("NotPresent", "1.0"), ("Up", "0.0")])
+    def test_stations_of_an_access_point_without_its_radio(self, radio_status: str, success: str) -> None:
+        """An Internet Box 2 whose 5 GHz radio is missing has no station list for wl1, its 5 GHz access point."""
+        client = self._client()
+        stations = client.wifi.station_stats.side_effect
+        not_mapped = _router_error(
+            500,
+            [
+                {"error": 196611, "description": "Not mapped", "info": "NeMo.Intf.wl1"},
+                {"error": 196639, "description": "Function execution failed", "info": "getStationStats"},
+            ],
+        )
+
+        def station_stats(name: str) -> str:
+            if name == "wl1":
+                raise not_mapped
+            return stations(name)
+
+        client.wifi.station_stats.side_effect = station_stats
+        client.wifi.radio.return_value = json.dumps({"status": {"RadioStatus": radio_status}})
+        col = _collector(client, "collect_wifi_stations")
+        col._run_callbacks()
+        assert f'internetbox_exporter_collector_success{{collector="wifi_stations"}} {success}' in _metrics_text(col)
+        client.wifi.radio.assert_called_once_with("wifi1_bcm")
+        if radio_status == "NotPresent":
+            assert any('interface="wl0"' in sample for sample in _samples(col))
 
 
 # Shape of an entry of NeMo/Intf/<access point>:getStationStats on an Internet Box 4, shortened.
