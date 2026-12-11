@@ -9,7 +9,8 @@ import os
 import re
 import socket
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
@@ -747,3 +748,52 @@ def test_diff_with_a_file_that_isnt_a_snapshot(tmp_path) -> None:
     result = runner.invoke(cli.app, ["diff", str(tmp_path / "missing.json")])
     assert result.exit_code == 1
     assert "No such file or directory" in result.stderr
+
+
+# ── Watch ─────────────────────────────────────────────────────────────
+
+
+def _watched(*events: Any) -> Iterator[Any]:
+    """The events, then Ctrl-C."""
+    yield from events
+    raise KeyboardInterrupt
+
+
+def test_watch_shows_the_events_until_ctrl_c() -> None:
+    from internetbox_client.watch import Event
+
+    time = datetime.fromisoformat("2026-12-11T17:10:51+01:00")
+    events = [
+        Event("joined", time=time, device="AA:BB:CC:DD:EE:01", name="Anna's phone", where="Wi-Fi 5GHz", ip="192.168.1.23"),
+        Event("lost", time=time, reason="can't connect"),
+    ]
+    with patch.object(cli, "_make_client") as factory, patch("internetbox_client.watch.events", return_value=_watched(*events)) as watched:
+        result = runner.invoke(cli.app, ["watch"])
+    assert result.exit_code == 0, result.output
+    factory.assert_called_once_with(application_name="pyinternetbox-watch")
+    watched.assert_called_once_with(factory.return_value.__enter__.return_value)
+    assert result.stdout.splitlines() == [
+        "2026-12-11 17:10:51  Anna's phone joined on Wi-Fi 5GHz (AA:BB:CC:DD:EE:01, 192.168.1.23)",
+        "2026-12-11 17:10:51  Lost the router: can't connect. Trying again until it answers.",
+    ]
+    assert result.stderr == "Watching the router's devices. Ctrl-C stops.\n"
+    factory.return_value.__exit__.assert_called_once()
+
+
+def test_watch_as_json(client: MagicMock) -> None:
+    from internetbox_client.watch import Event
+
+    time = datetime.fromisoformat("2026-12-11T17:10:51+01:00")
+    with patch(
+        "internetbox_client.watch.events", return_value=_watched(Event("left", time=time, device="AA:BB:CC:DD:EE:01", name="Zürich"))
+    ):
+        result = runner.invoke(cli.app, ["watch", "--json"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == '{"time": "2026-12-11T17:10:51+01:00", "kind": "left", "device": "AA:BB:CC:DD:EE:01", "name": "Zürich"}\n'
+
+
+def test_watch_without_the_router(client: MagicMock) -> None:
+    with patch("internetbox_client.watch.events", side_effect=requests.ConnectionError("unreachable")):
+        result = runner.invoke(cli.app, ["--host", "192.168.1.1", "watch"])
+    assert result.exit_code == 1
+    assert result.stderr.startswith("Could not connect to 192.168.1.1: unreachable")

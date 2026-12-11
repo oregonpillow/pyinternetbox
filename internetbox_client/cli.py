@@ -79,11 +79,16 @@ def _output(raw: str) -> None:
         typer.echo(raw, nl=not raw.endswith("\n"))
 
 
-def _make_client() -> InternetBoxClient:
+def _make_client(application_name: str | None = None) -> InternetBoxClient:
     from internetbox_client import InternetBoxClient
 
     return InternetBoxClient(
-        hostname=_hostname, password=_password, username=_username, ssl_verify=False if _insecure else None, timeout=_timeout
+        hostname=_hostname,
+        password=_password,
+        username=_username,
+        ssl_verify=False if _insecure else None,
+        timeout=_timeout,
+        application_name=application_name,
     )
 
 
@@ -465,6 +470,28 @@ def diff_command(
     when = f"since {before.get('taken')}" if new is None else f"between {before.get('taken')} and {after.get('taken')}"
     count = "No changes" if not changes else "1 change" if len(changes) == 1 else f"{len(changes)} changes"
     typer.echo(f"{count} {when}.", err=True)
+
+
+@app.command(name="watch")
+def watch_command(as_json: Annotated[bool, typer.Option("--json", help="Print each event as a line of JSON.")] = False) -> None:
+    """Show the devices that join or leave the home network, new, renamed and removed ones, as it happens. Ctrl-C stops.
+
+    If the router stops answering, e.g. while it restarts, it says so and keeps trying. Once the router answers, it
+    shows what happened in between.
+    """
+    from internetbox_client import watch
+
+    with _friendly_errors(), _make_client(application_name="pyinternetbox-watch") as client:
+        try:
+            events = watch.events(client)
+            typer.echo("Watching the router's devices. Ctrl-C stops.", err=True)
+            for event in events:
+                if as_json:
+                    typer.echo(json.dumps(event.to_dict(), ensure_ascii=False))
+                else:
+                    typer.echo(f"{event.time:%Y-%m-%d %H:%M:%S}  {event.describe()}")
+        except KeyboardInterrupt:
+            pass
 
 
 # ── Prometheus exporter ──────────────────────────────────────────────

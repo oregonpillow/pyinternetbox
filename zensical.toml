@@ -14,6 +14,7 @@ nav = [
   { "Exporter" = "exporter.md" },
   { "MCP server" = "mcp.md" },
   { "Snapshots" = "snapshots.md" },
+  { "Watching devices" = "watch.md" },
   { "Reference" = [
     "reference/environment-variables.md",
     "reference/without-password.md",

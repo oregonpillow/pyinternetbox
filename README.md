@@ -58,12 +58,15 @@ ibox snapshot before.json
 ibox diff before.json
 ```
 
+**Watching devices**: `ibox watch` shows the devices that join or leave the home network, as it happens.
+
 ## 📚 Documentation
 
 - [Getting started](https://oregonpillow.github.io/pyinternetbox/getting-started/): installation, the CLI and the library
 - [Exporter](https://oregonpillow.github.io/pyinternetbox/exporter/): running it, the metrics, the Grafana dashboards and example alerts
 - [MCP server](https://oregonpillow.github.io/pyinternetbox/mcp/): setup in OpenCode, Claude, VS Code, Codex, Gemini CLI or Hermes Agent, and what the AI may do
 - [Snapshots](https://oregonpillow.github.io/pyinternetbox/snapshots/): what's in them, and what `ibox diff` shows
+- [Watching devices](https://oregonpillow.github.io/pyinternetbox/watch/): what `ibox watch` shows, also as JSON
 - [Library reference](https://oregonpillow.github.io/pyinternetbox/reference/library/): every method
 - [Contributing](https://oregonpillow.github.io/pyinternetbox/contributing/): development, tests and releasing. Contributions are welcome!
 - [Changelog](https://oregonpillow.github.io/pyinternetbox/changelog/)

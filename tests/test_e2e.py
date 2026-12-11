@@ -2335,6 +2335,25 @@ class TestE2ESnapshot:
         assert first["settings"]["wifi"]["radios"]
 
 
+class TestE2EWatch:
+    """Watching the router's devices, with reads only: its device list, and an event channel."""
+
+    def test_the_devices_and_their_events(self, sm):
+        from unittest.mock import patch
+
+        from internetbox_client import InternetBoxClient, watch
+
+        with patch("internetbox_client.client.SessionManager", return_value=sm):
+            client = InternetBoxClient()
+        devices = watch._read_devices(client)
+        assert all(device.name for device in devices.values())
+        channel = watch._open_channel(client)
+        # Answers at once if something happened, or after about 10 seconds with no events.
+        answer = _payload(client.events.poll(channel))
+        assert isinstance(answer["events"], list)
+        watch._Follower(devices).handle(answer["events"])
+
+
 # ── MCP server ────────────────────────────────────────────────────────────────
 
 

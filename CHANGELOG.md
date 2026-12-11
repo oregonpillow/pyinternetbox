@@ -4,6 +4,11 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+### Added
+
+- **Watching devices**: `ibox watch` shows the devices that join or leave the home network as it happens, e.g. `Anna's phone joined on Wi-Fi 5GHz (AA:BB:CC:DD:EE:01, 192.168.1.23)`, and the ones that are new, renamed or removed from the router's device list. It listens to the router's events, as the web interface does, with reads only, and logs in as `pyinternetbox-watch`, so it doesn't end the web interface's session. If the router stops answering, e.g. while it restarts, it keeps trying, and then shows what happened in between. `--json` prints each event as a line of JSON. In Python, it's `watch.events()`. It was tried on an Internet Box 5 Pro. See [Watching devices](https://oregonpillow.github.io/pyinternetbox/watch/).
+- **Library**: `InternetBoxClient(application_name=...)` gives the session a name of its own. Logging in with a name ends the session that had it, and the default is the web interface's, `"webui"`.
+
 ## [0.13.0] - 2026-12-11
 
 The exporter counts the failures of the router's network processor, with an alert for them.

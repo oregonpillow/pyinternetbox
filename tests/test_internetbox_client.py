@@ -65,3 +65,11 @@ class TestInternetBoxClient:
 
         InternetBoxClient(password="test")
         mock_sm_cls.assert_called_once_with(password="test", timeout=(5, 90))
+
+    @patch("internetbox_client.client.SessionManager")
+    def test_application_name(self, mock_sm_cls: MagicMock) -> None:
+        """A session of its own, so that it doesn't end the web interface's, nor end with it."""
+        from internetbox_client import InternetBoxClient
+
+        InternetBoxClient(password="test", application_name="pyinternetbox-watch")
+        mock_sm_cls.assert_called_once_with(password="test", application_name="pyinternetbox-watch")

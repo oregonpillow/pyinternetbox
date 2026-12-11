@@ -27,6 +27,12 @@ class InternetBoxClient:
     default; connecting keeps its 5 s limit. A ``(connect, read)`` pair sets
     both, as in requests. Wi-Fi scans, backups and restores keep their own,
     longer limits.
+
+    ``application_name`` is the name the router knows the session by,
+    ``"webui"`` by default, as the web interface's. Logging in with a name
+    ends the session that had it, e.g. a web interface open in a browser, so
+    give one of your own to a client that runs for long, e.g.
+    ``"pyinternetbox-watch"``.
     """
 
     def __init__(
@@ -36,6 +42,7 @@ class InternetBoxClient:
         username: str | None = None,
         ssl_verify: bool | None = None,
         timeout: float | tuple[float, float] | None = None,
+        application_name: str | None = None,
     ) -> None:
         kwargs: dict[str, Any] = {}
         if hostname is not None:
@@ -48,6 +55,8 @@ class InternetBoxClient:
             kwargs["ssl_verify"] = ssl_verify
         if (resolved := resolve_timeout(timeout)) is not None:
             kwargs["timeout"] = resolved
+        if application_name is not None:
+            kwargs["application_name"] = application_name
         self._sm = SessionManager(**kwargs)
 
         self.devices = Devices(session_manager=self._sm)
