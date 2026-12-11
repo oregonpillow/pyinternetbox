@@ -4,6 +4,10 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
+`ibox watch` shows the devices that join or leave the home network as it happens, and the new, renamed and removed ones.
+
 ### Added
 
 - **Watching devices**: `ibox watch` shows the devices that join or leave the home network as it happens, e.g. `Anna's phone joined on Wi-Fi 5GHz (AA:BB:CC:DD:EE:01, 192.168.1.23)`, and the ones that are new, renamed or removed from the router's device list. It listens to the router's events, as the web interface does, with reads only, and logs in as `pyinternetbox-watch`, so it doesn't end the web interface's session. If the router stops answering, e.g. while it restarts, it keeps trying, and then shows what happened in between. `--json` prints each event as a line of JSON. In Python, it's `watch.events()`. It was tried on an Internet Box 5 Pro. See [Watching devices](https://oregonpillow.github.io/pyinternetbox/watch/).
@@ -291,7 +295,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.10.0...v0.11.0
