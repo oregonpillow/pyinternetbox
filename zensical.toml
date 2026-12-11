@@ -13,6 +13,7 @@ nav = [
   { "Getting started" = "getting-started.md" },
   { "Exporter" = "exporter.md" },
   { "MCP server" = "mcp.md" },
+  { "Snapshots" = "snapshots.md" },
   { "Reference" = [
     "reference/environment-variables.md",
     "reference/without-password.md",

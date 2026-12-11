@@ -10,6 +10,7 @@ pyinternetbox talks to the Swisscom Internet Box the way its web interface does.
 - the **`ibox` CLI**, with every library function as a command: see [Getting started](getting-started.md#cli-usage)
 - a **Prometheus exporter** with **Grafana dashboards** and example **alerts**: see [Exporter](exporter.md)
 - an **MCP server**, for AI apps such as OpenCode or Claude Desktop: see [MCP server](mcp.md)
+- **snapshots** of the router's settings, to see what changed: see [Snapshots](snapshots.md)
 
 ```sh
 pip install pyinternetbox          # library + `ibox` CLI

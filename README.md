@@ -51,11 +51,19 @@ docker run -d -p 9101:9101 -e IB_PASSWORD=secret oregonpillow/pyinternetbox:late
 
 **MCP server**, for AI apps such as OpenCode or Claude Desktop. The app starts it with `uvx --from "pyinternetbox[mcp]" ibox mcp`, and it's read-only unless you allow changes.
 
+**Snapshots** of the router's settings, to see what changed since:
+
+```sh
+ibox snapshot before.json
+ibox diff before.json
+```
+
 ## 📚 Documentation
 
 - [Getting started](https://oregonpillow.github.io/pyinternetbox/getting-started/): installation, the CLI and the library
 - [Exporter](https://oregonpillow.github.io/pyinternetbox/exporter/): running it, the metrics, the Grafana dashboards and example alerts
 - [MCP server](https://oregonpillow.github.io/pyinternetbox/mcp/): setup in OpenCode, Claude, VS Code, Codex, Gemini CLI or Hermes Agent, and what the AI may do
+- [Snapshots](https://oregonpillow.github.io/pyinternetbox/snapshots/): what's in them, and what `ibox diff` shows
 - [Library reference](https://oregonpillow.github.io/pyinternetbox/reference/library/): every method
 - [Contributing](https://oregonpillow.github.io/pyinternetbox/contributing/): development, tests and releasing. Contributions are welcome!
 - [Changelog](https://oregonpillow.github.io/pyinternetbox/changelog/)

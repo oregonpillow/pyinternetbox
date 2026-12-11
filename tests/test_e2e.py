@@ -2299,6 +2299,34 @@ class TestE2EWWAN:
             _ok(svc.device_results())
 
 
+# ── Snapshots ─────────────────────────────────────────────────────────────────
+
+
+class TestE2ESnapshot:
+    """Snapshots of the router's settings, with reads only."""
+
+    @pytest.fixture(scope="class")
+    def client(self, sm):
+        from unittest.mock import patch
+
+        from internetbox_client import InternetBoxClient
+
+        with patch("internetbox_client.client.SessionManager", return_value=sm):
+            return InternetBoxClient()
+
+    def test_two_snapshots_in_a_row_are_the_same(self, client):
+        """No live values in a snapshot: e.g. connected devices or counters would differ."""
+        from internetbox_client import snapshot
+
+        first = snapshot.take(client)
+        second = snapshot.take(client)
+        assert [str(change) for change in snapshot.diff(first, second)] == []
+        assert first["router"]["model"]
+        # Parts a model lacks answer 404, e.g. WireGuard on an Internet Box 2; anything else is a part to fix.
+        assert set(first["unavailable"].values()) <= {"not on this router (404)"}, first["unavailable"]
+        assert first["settings"]["wifi"]["radios"]
+
+
 # ── MCP server ────────────────────────────────────────────────────────────────
 
 

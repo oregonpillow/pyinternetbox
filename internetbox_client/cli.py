@@ -10,7 +10,8 @@ import threading
 import types
 import typing
 from collections.abc import Callable, Iterator, Mapping
-from typing import TYPE_CHECKING, Annotated, NoReturn, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Optional
 
 import requests
 import typer
@@ -379,6 +380,91 @@ def _build_cli() -> None:
 
 
 _build_cli()
+
+
+# ── Snapshots ────────────────────────────────────────────────────────
+
+
+def _say_left_out(taken: Mapping[str, Any]) -> None:
+    """Say which parts aren't in a snapshot, grouped by why."""
+    reasons: dict[str, list[str]] = {}
+    for part, why in (taken.get("unavailable") or {}).items():
+        reasons.setdefault(why, []).append(part)
+    for why, parts in reasons.items():
+        typer.echo(f"Left out, {why}: {', '.join(parts)}", err=True)
+
+
+def _compared(taken: Mapping[str, Any]) -> set[str]:
+    return {part for part in taken.get("parts") or [] if part not in (taken.get("unavailable") or {})}
+
+
+@app.command(name="snapshot")
+def snapshot_command(
+    file: Annotated[
+        Optional[Path], typer.Argument(help="File to save it to, readable only by you. Default: print it.", show_default=False)
+    ] = None,
+    show_secrets: Annotated[
+        bool, typer.Option("--show-secrets", help="Keep passwords and keys in it, so `ibox diff` sees when they change.")
+    ] = False,
+) -> None:
+    """Save the router's settings, to see later what changed with `ibox diff FILE`.
+
+    It has the settings pyinternetbox can change, read with reads only. Live values, such as connected devices, are
+    left out, so snapshots only differ where a setting changed. Passwords and keys show as "<hidden>".
+    """
+    from internetbox_client import snapshot
+
+    with _friendly_errors(), _make_client() as client:
+        taken = snapshot.take(client, show_secrets=show_secrets)
+    if file is None:
+        typer.echo(json.dumps(taken, indent=2, ensure_ascii=False))
+    else:
+        with _friendly_errors():
+            snapshot.save(taken, file)
+        model = taken["router"]["model"] or "router"
+        typer.echo(f"Saved the {model}'s settings to {file}. `ibox diff {file}` shows what changes.", err=True)
+    _say_left_out(taken)
+
+
+@app.command(name="diff")
+def diff_command(
+    old: Annotated[Path, typer.Argument(help="A snapshot from `ibox snapshot`.", show_default=False)],
+    new: Annotated[Optional[Path], typer.Argument(help="A later snapshot. Default: the router's settings now.", show_default=False)] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the changes as JSON.")] = False,
+    show_secrets: Annotated[
+        bool, typer.Option("--show-secrets", help="Show changed passwords and keys, if the snapshots have them.")
+    ] = False,
+) -> None:
+    """Show which settings changed since a snapshot from `ibox snapshot`: + added, - removed, ~ changed.
+
+    Without a later snapshot, it compares the snapshot with the router's settings now, reading them with reads only.
+    """
+    from internetbox_client import snapshot
+
+    with _friendly_errors():
+        before = snapshot.load(old)
+        if new is not None:
+            after = snapshot.load(new)
+        else:
+            with _make_client() as client:
+                after = snapshot.take(client, show_secrets=bool(before.get("secrets_shown")))
+    changes = snapshot.diff(before, after)
+    if as_json:
+        typer.echo(json.dumps([change.to_dict(show_secrets) for change in changes], indent=2, ensure_ascii=False))
+    else:
+        for change in changes:
+            typer.echo(change.describe(show_secrets))
+
+    routers = before.get("router") or {}, after.get("router") or {}
+    if routers[0].get("model") != routers[1].get("model"):
+        typer.echo(f"The snapshots are of different models: {routers[0].get('model')} and {routers[1].get('model')}.", err=True)
+    elif routers[0].get("firmware") != routers[1].get("firmware"):
+        typer.echo(f"The firmware changed: {routers[0].get('firmware')} -> {routers[1].get('firmware')}.", err=True)
+    if one_only := sorted(_compared(before) ^ _compared(after)):
+        typer.echo(f"Not compared, as only one snapshot has them: {', '.join(one_only)}", err=True)
+    when = f"since {before.get('taken')}" if new is None else f"between {before.get('taken')} and {after.get('taken')}"
+    count = "No changes" if not changes else "1 change" if len(changes) == 1 else f"{len(changes)} changes"
+    typer.echo(f"{count} {when}.", err=True)
 
 
 # ── Prometheus exporter ──────────────────────────────────────────────

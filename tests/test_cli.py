@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import inspect
+import json
 import operator
+import os
 import re
 import socket
 import sys
@@ -631,3 +633,117 @@ def test_mcp_exporter_port_in_use() -> None:
         result = runner.invoke(cli.app, ["mcp-exporter"])
     assert result.exit_code == 1
     assert "Could not listen on 127.0.0.1:9102: Address already in use" in result.output
+
+
+# ── Snapshots ─────────────────────────────────────────────────────────
+
+
+def _taken(**fields: Any) -> dict[str, Any]:
+    """A snapshot, as snapshot.take() makes it."""
+    taken = {
+        "format": 1,
+        "taken": "2026-12-11T16:00:00+01:00",
+        "pyinternetbox": "0.12.0",
+        "router": {"model": "IB5-P-00", "firmware": "15.21.34"},
+        "secrets_shown": False,
+        "parts": ["wifi.radios", "led.status_brightness", "wireguard.enabled"],
+        "unavailable": {},
+        "settings": {"wifi": {"radios": {"5GHz": {"power": 25}}}, "led": {"status_brightness": 50}, "wireguard": {"enabled": True}},
+    }
+    return taken | fields
+
+
+def _saved(path, **fields: Any) -> str:
+    path.write_text(json.dumps(_taken(**fields)))
+    return str(path)
+
+
+def test_snapshot_saves_a_file_only_the_user_can_read(client: MagicMock, tmp_path) -> None:
+    path = tmp_path / "before.json"
+    unavailable = {"wireguard.enabled": "not on this router (404)", "led.status_brightness": "not on this router (404)"}
+    with patch("internetbox_client.snapshot.take", return_value=_taken(unavailable=unavailable)) as take:
+        result = runner.invoke(cli.app, ["snapshot", str(path)])
+    assert result.exit_code == 0, result.output
+    take.assert_called_once_with(client, show_secrets=False)
+    assert json.loads(path.read_text()) == _taken(unavailable=unavailable)
+    if sys.platform != "win32":
+        assert os.stat(path).st_mode & 0o777 == 0o600
+    assert result.stdout == ""
+    assert result.stderr == (
+        f"Saved the IB5-P-00's settings to {path}. `ibox diff {path}` shows what changes.\n"
+        "Left out, not on this router (404): wireguard.enabled, led.status_brightness\n"
+    )
+
+
+def test_snapshot_prints_it_without_a_file(client: MagicMock) -> None:
+    with patch("internetbox_client.snapshot.take", return_value=_taken(secrets_shown=True)) as take:
+        result = runner.invoke(cli.app, ["snapshot", "--show-secrets"])
+    assert result.exit_code == 0, result.output
+    take.assert_called_once_with(client, show_secrets=True)
+    assert json.loads(result.stdout) == _taken(secrets_shown=True)
+    assert result.stderr == ""
+
+
+def test_diff_two_snapshots(tmp_path) -> None:
+    old = _saved(tmp_path / "old.json")
+    settings = {"wifi": {"radios": {"5GHz": {"power": "auto"}}}, "led": {"status_brightness": 50}, "wireguard": {"enabled": False}}
+    new = _saved(tmp_path / "new.json", settings=settings, taken="2026-12-12T09:00:00+01:00")
+    result = runner.invoke(cli.app, ["diff", old, new])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == '~ wifi.radios["5GHz"].power: 25 -> "auto"\n~ wireguard.enabled: true -> false\n'
+    assert result.stderr == "2 changes between 2026-12-11T16:00:00+01:00 and 2026-12-12T09:00:00+01:00.\n"
+    result = runner.invoke(cli.app, ["diff", old, new, "--json"])
+    assert json.loads(result.stdout) == [
+        {"kind": "changed", "path": ["wifi", "radios", "5GHz", "power"], "old": 25, "new": "auto"},
+        {"kind": "changed", "path": ["wireguard", "enabled"], "old": True, "new": False},
+    ]
+
+
+def test_diff_with_the_router_now(client: MagicMock, tmp_path) -> None:
+    """The router's settings are read with or without secrets, like the snapshot's."""
+    old = _saved(tmp_path / "old.json", secrets_shown=True)
+    now = _taken(settings={**_taken()["settings"], "led": {"status_brightness": 100}}, secrets_shown=True)
+    with patch("internetbox_client.snapshot.take", return_value=now) as take:
+        result = runner.invoke(cli.app, ["diff", old])
+    assert result.exit_code == 0, result.output
+    take.assert_called_once_with(client, show_secrets=True)
+    assert result.stdout == "~ led.status_brightness: 50 -> 100\n"
+    assert result.stderr == "1 change since 2026-12-11T16:00:00+01:00.\n"
+
+
+def test_diff_says_what_it_couldnt_compare(tmp_path) -> None:
+    old = _saved(tmp_path / "old.json", unavailable={"wireguard.enabled": "the router answered 500: ..."})
+    new = _saved(tmp_path / "new.json", router={"model": "IB5-P-00", "firmware": "15.22.10"})
+    result = runner.invoke(cli.app, ["diff", old, new])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "The firmware changed: 15.21.34 -> 15.22.10.",
+        "Not compared, as only one snapshot has them: wireguard.enabled",
+        "No changes between 2026-12-11T16:00:00+01:00 and 2026-12-11T16:00:00+01:00.",
+    ]
+    other = _saved(tmp_path / "other.json", router={"model": "IB4-00", "firmware": "15.21.36"})
+    assert (
+        runner.invoke(cli.app, ["diff", old, other]).stderr.splitlines()[0] == "The snapshots are of different models: IB5-P-00 and IB4-00."
+    )
+
+
+def test_diff_shows_secrets_only_when_asked(tmp_path) -> None:
+    settings = {**_taken()["settings"], "wifi": {"networks": {"Wi-Fi 5GHz": {"password": "old-password"}}}}
+    old = _saved(tmp_path / "old.json", settings=settings, secrets_shown=True, parts=["wifi"])
+    settings["wifi"]["networks"]["Wi-Fi 5GHz"]["password"] = "new-password"
+    new = _saved(tmp_path / "new.json", settings=settings, secrets_shown=True, parts=["wifi"])
+    assert runner.invoke(cli.app, ["diff", old, new]).stdout == '~ wifi.networks["Wi-Fi 5GHz"].password: "<hidden>" -> "<hidden>"\n'
+    shown = runner.invoke(cli.app, ["diff", old, new, "--show-secrets"]).stdout
+    assert shown == '~ wifi.networks["Wi-Fi 5GHz"].password: "old-password" -> "new-password"\n'
+
+
+def test_diff_with_a_file_that_isnt_a_snapshot(tmp_path) -> None:
+    other = tmp_path / "internetbox.cfg"
+    other.write_text("<config/>")
+    result = runner.invoke(cli.app, ["diff", str(other)])
+    assert result.exit_code == 1
+    assert result.stderr == f"{other} isn't a snapshot of a router's settings, as `ibox snapshot` saves them.\n"
+    result = runner.invoke(cli.app, ["diff", str(tmp_path / "missing.json")])
+    assert result.exit_code == 1
+    assert "No such file or directory" in result.stderr
