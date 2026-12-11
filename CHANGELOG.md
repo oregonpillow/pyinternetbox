@@ -4,6 +4,14 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
+The exporter counts the failures of the router's network processor, with an alert for them.
+
+### Added
+
+- **Exporter**: `internetbox_network_processor_failures_total` counts the failures of the router's network processor, which forwards its traffic, as its health monitor finds them, and `internetbox_network_processor_reboots_total` the restarts after one. The new `InternetBoxNetworkProcessorFailed` alert in `prometheus/alerts.yml` fires for an hour after a failure. In the library, the health monitor is `nmc.network_processor_health()`, and `ibox nmc network-processor-health --check BufferAllocated`, `CpuRxDiscard` or `ErrorLog` shows one of its checks. An Internet Box 5 Pro counted no failures, so the metrics are untested with real ones.
+
 ## [0.12.0] - 2026-12-11
 
 Save the router's settings in a snapshot, and see later which of them changed with `ibox diff`: after trying something out, after an AI app changed settings, or after a firmware update.
@@ -278,7 +286,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.9.0...v0.10.0
