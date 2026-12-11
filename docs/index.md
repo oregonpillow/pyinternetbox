@@ -16,7 +16,7 @@ pip install pyinternetbox          # library + `ibox` CLI
 pip install "pyinternetbox[mcp]"   # also the MCP server, `ibox mcp`
 ```
 
-It's tested on the Internet Box 4: see [Supported models](reference/models.md).
+It's tested on the Internet Box 2, 4 and 5 Pro: see [Supported models](reference/models.md).
 
 ## Related projects
 

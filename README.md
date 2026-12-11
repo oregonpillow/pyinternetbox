@@ -7,7 +7,7 @@
 </div>
 <br>
 
-pyinternetbox talks to the Swisscom Internet Box the way its web interface does. Read its status and change its settings from Python or the `ibox` command line, collect its metrics with Prometheus, or let an AI app look after it. It's tested on the Internet Box 4: see [Supported models](https://oregonpillow.github.io/pyinternetbox/reference/models/).
+pyinternetbox talks to the Swisscom Internet Box the way its web interface does. Read its status and change its settings from Python or the `ibox` command line, collect its metrics with Prometheus, or let an AI app look after it. It's tested on the Internet Box 2, 4 and 5 Pro: see [Supported models](https://oregonpillow.github.io/pyinternetbox/reference/models/).
 
 ## 🚀 Installation
 
