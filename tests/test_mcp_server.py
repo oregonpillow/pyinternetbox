@@ -463,6 +463,18 @@ def test_remote_access_hides_secrets(client: InternetBoxClient) -> None:
     assert access["wireguard_clients"] == [{"Alias": "phone", "PreSharedKey": "<hidden>"}]
 
 
+@pytest.mark.parametrize(
+    ("status", "shown"), [(404, "not on this router"), (500, {"error": "The router rejected the request: 500 Client Error"})]
+)
+def test_remote_access_without_wireguard(router: FakeRouter, client: InternetBoxClient, status: int, shown: Any) -> None:
+    """An Internet Box 2 has no WireGuard: it answers HTTP 404. Other errors are still shown."""
+    for endpoint in ("/sysbus/WireGuard:_get", "/sysbus/WireGuard/Server:_get", "/sysbus/WireGuard/Server/default/Client:_get"):
+        router.answers[endpoint] = _http_error(status)
+    access = json.loads(call(build_server(client), "remote_access")[1])
+    assert (access["wireguard"], access["wireguard_server"], access["wireguard_clients"]) == (shown, shown, shown)
+    assert access["dyndns_hosts"][0]["password"] == "<hidden>"
+
+
 SPEED_TEST = "com.vestiacom.speedtest/com/vestiacom/speedtest.com.vestiacom.speedtest"
 # As the router reported them during a test, every 2 seconds.
 SPEED_TEST_STATUSES = [

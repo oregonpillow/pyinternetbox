@@ -654,23 +654,36 @@ class Wifi(APIClient):
         return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:scan", data, timeout=SCAN_TIMEOUT)
 
     @write
-    def power(self, id: int | str, power: Literal[0, 25, 50, 75, 100]) -> str:
-        """Set Wi-Fi power level
-            For Duel band/tri band models, setting 1 radio may set the others to the same level as well.
-            Use the radio method to check the supported power levels for each radio.
+    def power(self, id: int | str, power: int | Literal["auto"]) -> str:
+        """Set a radio's transmit power.
+
+            For Dual band/tri band models, setting 1 radio may set the others to the same level as well.
 
             The request also sets PersistentEnable, the radio's on switch, to true: use it only on radios that are on
             (RadioStatus "Up" in radio()).
 
         Args:
             id (int | str): radio number or name: see radio().
-            power (int): Wi-Fi power level (0-100)
+            power (int | str): a percentage of full power that the radio supports: TransmitPowerSupported in radio(),
+                e.g. 0, 25, 50, 75 or 100 on an Internet Box 4, or 5 to 100 in steps of 5 on an Internet Box 5 Pro.
+                "auto", or -1, lets the router choose: TransmitPower in radio() then reads -1, as an Internet Box 2's
+                did.
 
         Returns:
             str: response content
 
+        Raises:
+            ValueError: if the radio doesn't support the power level.
+
         """
-        data = {"parameters": {"mibs": {"wlanradio": {_radio_interface(id): {"PersistentEnable": True, "TransmitPower": power}}}}}
+        name = _radio_interface(id)
+        level = -1 if power == "auto" else power
+        supported = str((json.loads(self.radio(name)).get("status") or {}).get("TransmitPowerSupported") or "")
+        allowed = tuple(int(p) for p in supported.split(",") if p.strip().lstrip("-").isdigit()) or (0, 25, 50, 75, 100, -1)
+        if isinstance(level, bool) or level not in allowed:
+            levels = ", ".join(str(p) for p in allowed if p >= 0)
+            raise ValueError(f'The power of {name} must be "auto" or one of {levels}, got {power!r}')
+        data = {"parameters": {"mibs": {"wlanradio": {name: {"PersistentEnable": True, "TransmitPower": level}}}}}
         return self.post("/sysbus/NeMo/Intf/lan:setWLANConfig", data)
 
     def latest_power(self, id: int | str) -> str:

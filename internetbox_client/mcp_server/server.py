@@ -363,11 +363,14 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
     def done(message: str, raw: Any) -> str:
         return f"{message}\nRouter's answer: {shown(_decode(raw))}"
 
-    def part(read: Callable[[], Any]) -> Any:
-        """One part of a combined answer: a failing part shows its error instead of failing the whole answer."""
+    def part(read: Callable[[], Any], optional: bool = False) -> Any:
+        """One part of a combined answer: a failing part shows its error instead of failing the whole answer. An optional
+        part the router doesn't have (HTTP 404), e.g. WireGuard on an Internet Box 2, says so instead."""
         try:
             return read()
         except Exception as exc:  # noqa: BLE001
+            if optional and isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 404:
+                return "not on this router"
             return {"error": _friendly(exc, host)}
 
     # ── Reads ────────────────────────────────────────────────────────────
@@ -618,7 +621,8 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
     add(parental_controls, "read", "scheduler.complete_schedules")
 
     def remote_access(ctx: Context) -> str:
-        """Access from outside: DynDNS host names, and the WireGuard VPN server and its clients."""
+        """Access from outside: DynDNS host names, and the WireGuard VPN server and its clients. Not every router has
+        WireGuard, e.g. an Internet Box 2."""
 
         def wireguard_server() -> Any:
             servers = _body(client.wireguard.server_status()) or {}
@@ -632,9 +636,9 @@ def build_server(client: InternetBoxClient, options: Options | None = None, metr
             {
                 "dyndns_enabled": part(lambda: _body(client.dyndns.global_enable())),
                 "dyndns_hosts": part(lambda: _body(client.dyndns.hosts())),
-                "wireguard": part(wireguard),
-                "wireguard_server": part(wireguard_server),
-                "wireguard_clients": part(lambda: [c for c in (_body(client.wireguard.clients()) or {}).values() if c]),
+                "wireguard": part(wireguard, optional=True),
+                "wireguard_server": part(wireguard_server, optional=True),
+                "wireguard_clients": part(lambda: [c for c in (_body(client.wireguard.clients()) or {}).values() if c], optional=True),
             }
         )
 

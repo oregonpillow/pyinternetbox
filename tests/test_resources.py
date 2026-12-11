@@ -2589,6 +2589,30 @@ class TestWifi:
         data = mock_session_manager.post.call_args[0][1]
         assert data["parameters"]["mibs"]["wlanradio"] == {name: {"PersistentEnable": True, "TransmitPower": 50}}
 
+    # TransmitPowerSupported in radio(), seen on an Internet Box 5 Pro and an Internet Box 2.
+    _5_PRO_POWERS = "-1,5,10,15,20,25,30,35,40,45,50,55,60,65,70,75,80,85,90,95,100"
+    _IB2_POWERS = "0,25,50,75,100,-1"
+
+    @pytest.mark.parametrize(
+        ("supported", "power", "sent"),
+        [(_5_PRO_POWERS, 30, 30), (_5_PRO_POWERS, "auto", -1), (_IB2_POWERS, -1, -1), (_IB2_POWERS, "auto", -1), (_IB2_POWERS, 0, 0)],
+    )
+    def test_power_levels_the_radio_supports(self, mock_session_manager: MagicMock, supported: str, power: int | str, sent: int) -> None:
+        mock_session_manager.post.return_value = json.dumps({"status": {"TransmitPowerSupported": supported}})
+        _make_resource(Wifi, mock_session_manager).power("wifi0_bcm", power)
+        assert mock_session_manager.post.call_args_list[0][0][0] == "/sysbus/NeMo/Intf/wifi0_bcm:get"
+        data = mock_session_manager.post.call_args[0][1]
+        assert data["parameters"]["mibs"]["wlanradio"]["wifi0_bcm"]["TransmitPower"] == sent
+
+    @pytest.mark.parametrize(
+        ("supported", "power"), [(_5_PRO_POWERS, 0), (_5_PRO_POWERS, 33), (_IB2_POWERS, 30), ("", 30), (_IB2_POWERS, True)]
+    )
+    def test_power_refuses_other_levels(self, mock_session_manager: MagicMock, supported: str, power: int) -> None:
+        mock_session_manager.post.return_value = json.dumps({"status": {"TransmitPowerSupported": supported}})
+        with pytest.raises(ValueError, match='The power of rad5g0 must be "auto" or one of '):
+            _make_resource(Wifi, mock_session_manager).power("rad5g0", power)
+        assert [call[0][0] for call in mock_session_manager.post.call_args_list] == ["/sysbus/NeMo/Intf/rad5g0:get"]
+
     @pytest.mark.parametrize("method", ["radio", "spectrum_info", "scan", "power", "latest_power", "per_antenna_rssi"])
     @pytest.mark.parametrize("id", ["", "rad6g0/../x", "rad6g0:getMIBs", -1])
     def test_radio_refuses_other_names(self, mock_session_manager: MagicMock, method: str, id: int | str) -> None:

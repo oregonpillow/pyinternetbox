@@ -1052,10 +1052,12 @@ class TestE2EHistory:
         return _make(History, sm)
 
     def test_backup_entries(self, svc):
-        _ok(svc.backup_entries())
+        with _skip_if_unavailable():
+            _ok(svc.backup_entries())
 
     def test_upgrade_entries(self, svc):
-        _ok(svc.upgrade_entries())
+        with _skip_if_unavailable():
+            _ok(svc.upgrade_entries())
 
 
 # ── HTTPService ───────────────────────────────────────────────────────────────
@@ -1095,7 +1097,9 @@ class TestE2ELAN:
 
     @pytest.mark.parametrize("port", [0, 1, 2, 3, 4])
     def test_ethernet_port(self, svc, port):
-        _ok(svc.ethernet_port(port))
+        """An Internet Box 2 has no ETH4."""
+        with _skip_if_unavailable() if port == 4 else contextlib.nullcontext():
+            _ok(svc.ethernet_port(port))
 
     def test_mac_lookup(self, svc, sm):
         devices = _make(Devices, sm)
@@ -1113,7 +1117,15 @@ class TestE2ELED:
     def svc(self, sm):
         return _make(LED, sm)
 
+    @pytest.fixture(scope="class")
+    def leds(self, svc):
+        """Skips the tests that use the LEDs on a router without them, e.g. an Internet Box 2. Its NMC LED status
+        answers."""
+        with _skip_if_unavailable():
+            svc.status("Status")
+
     @pytest.mark.parametrize("led_type", ["Status", "Wireless"])
+    @pytest.mark.usefixtures("leds")
     def test_status(self, svc, led_type):
         _ok(svc.status(led_type))
 
@@ -1123,6 +1135,7 @@ class TestE2ELED:
 
     @pytest.mark.parametrize("led_type", ["Status", "Wireless"])
     @pytest.mark.destructive
+    @pytest.mark.usefixtures("leds")
     def test_set_reverts_brightness(self, svc, led_type):
         """Read current brightness and write the same value back — effective no-op."""
         raw = svc.status(led_type)
@@ -1133,6 +1146,7 @@ class TestE2ELED:
         _ok(svc.set(led_type, brightness))
 
     @pytest.mark.destructive
+    @pytest.mark.usefixtures("leds")
     def test_party_time_on(self, svc):
         """Flash both LEDs: afterwards they're as bright as before."""
         before = self._brightness(svc)
@@ -1140,6 +1154,7 @@ class TestE2ELED:
         assert self._brightness(svc) == before
 
     @pytest.mark.destructive
+    @pytest.mark.usefixtures("leds")
     def test_party_time_off(self, svc):
         """Stop a party: both LEDs at full brightness. Then they're set back to the brightness they had."""
         before = self._brightness(svc)
@@ -1152,12 +1167,14 @@ class TestE2ELED:
         assert self._brightness(svc) == before
 
     @pytest.mark.destructive
+    @pytest.mark.usefixtures("leds")
     def test_morse_code_yolo(self, svc):
         before = self._brightness(svc)
         _ok(svc.morse_code(message="YOLO", led="Status"))
         assert self._brightness(svc) == before
 
     @pytest.mark.destructive
+    @pytest.mark.usefixtures("leds")
     def test_morse_code_yolo_wireless(self, svc):
         before = self._brightness(svc)
         _ok(svc.morse_code(message="YOLO", led="Wireless"))
@@ -1177,7 +1194,8 @@ class TestE2EMitigation:
         return _make(Mitigation, sm)
 
     def test_status(self, svc):
-        _ok(svc.status())
+        with _skip_if_unavailable():
+            _ok(svc.status())
 
 
 # ── NMC ───────────────────────────────────────────────────────────────────────
@@ -1352,7 +1370,14 @@ class TestE2EPowerManagement:
         profile = json.loads(svc.profiles())["status"].get("ECO_6G_SCS")
         if not profile:
             pytest.skip("This router has no 6 GHz power saving")
-        _no_errors(svc.set_wifi_6ghz_power_saving(profile["Activate"]))
+        try:
+            result = svc.set_wifi_6ghz_power_saving(profile["Activate"])
+        except requests.HTTPError as exc:
+            # An Internet Box 2 has the profile, but no 6 GHz Wi-Fi.
+            if "The service is disabled" not in str(exc):
+                raise
+            pytest.skip("This router's 6 GHz power saving service is disabled")
+        _no_errors(result)
         assert json.loads(svc.profiles())["status"]["ECO_6G_SCS"]["Activate"] is profile["Activate"]
 
 
@@ -1512,7 +1537,8 @@ class TestE2ESysbus:
         return _make(Sysbus, sm)
 
     def test_gpio(self, svc):
-        _ok(svc.gpio())
+        with _skip_if_unavailable():
+            _ok(svc.gpio())
 
     def test_time(self, svc):
         _ok(svc.time())
@@ -1529,16 +1555,21 @@ class TestE2ESysbus:
         _ok(svc.mibs())
 
     def test_veip(self, svc):
-        _ok(svc.veip())
+        """veip0 is the fiber port: an Internet Box 2 has none."""
+        with _skip_if_unavailable():
+            _ok(svc.veip())
 
     def test_veip_mibs(self, svc):
-        _ok(svc.veip_mibs())
+        with _skip_if_unavailable():
+            _ok(svc.veip_mibs())
 
     def test_netmaster(self, svc):
         _ok(svc.netmaster())
 
     def test_net_dev_stats(self, svc):
-        assert "RxBytes" in _payload(svc.net_dev_stats())
+        """veip0's by default."""
+        with _skip_if_unavailable():
+            assert "RxBytes" in _payload(svc.net_dev_stats())
 
     def test_multipath_tcp(self, svc):
         with _skip_if_unavailable():
@@ -1557,7 +1588,8 @@ class TestE2ETemperature:
         return _make(Temperature, sm)
 
     def test_sensor(self, svc):
-        _ok(svc.sensor())
+        with _skip_if_unavailable():
+            _ok(svc.sensor())
 
 
 # ── MST ───────────────────────────────────────────────────────────────────────
@@ -1719,21 +1751,28 @@ class TestE2EWifi:
         _ok(svc.guest())
 
     @pytest.fixture(scope="class")
-    def radios(self, svc) -> dict[str, bool]:
-        """The radios the access points use, by name, e.g. "wifi0_bcm" or an Internet Box 5 Pro's "rad6g0", and whether
-        they're on."""
+    def radios(self, svc) -> dict[str, str]:
+        """The radios the access points use, by name, e.g. "wifi0_bcm" or an Internet Box 5 Pro's "rad6g0", and their
+        RadioStatus, e.g. "Up" while on."""
         main, guest = svc._access_points()
         names = sorted({access_point["Radio"] for access_point in {**main, **guest}.values() if access_point["Radio"]})
         assert names
-        return {name: _payload(svc.radio(name)).get("RadioStatus") == "Up" for name in names}
+        return {name: _payload(svc.radio(name)).get("RadioStatus") for name in names}
 
     @staticmethod
-    def _on(radios: dict[str, bool]) -> list[str]:
+    def _on(radios: dict[str, str]) -> list[str]:
         """The radios that are on. One that's off answers getSpectrumInfo and getLatestPower with an error (seen on an
         Internet Box 5 Pro)."""
-        if not any(radios.values()):
+        on = [name for name, status in radios.items() if status == "Up"]
+        if not on:
             pytest.skip("No Wi-Fi radio is on")
-        return [name for name, on in radios.items() if on]
+        return on
+
+    @staticmethod
+    def _missing(radios: dict[str, str], radio: str) -> bool:
+        """Whether the radio is missing: an Internet Box 2 reported "NotPresent" for its 5 GHz radio, and answered
+        getPerAntennaRssi for it and getStationStats for its access points with an error."""
+        return radios.get(radio) == "NotPresent"
 
     def test_radio(self, svc, radios):
         for name in radios:
@@ -1757,11 +1796,12 @@ class TestE2EWifi:
 
     @pytest.mark.destructive
     def test_power_reverts(self, svc, radios):
-        """Read the current TX power and write the same value back — effective no-op. Only on radios that are on:
-        power() also sets their on switch."""
+        """Read the current TX power and write the same value back — effective no-op, also -1 (automatic) on an Internet
+        Box 2. Only on radios that are on: power() also sets their on switch."""
         for name in self._on(radios):
-            current = _payload(svc.radio(name)).get("TransmitPower", 100)
-            _ok(svc.power(name, current if current in (0, 25, 50, 75, 100) else 100))
+            current = _payload(svc.radio(name))["TransmitPower"]
+            _ok(svc.power(name, current))
+            assert _payload(svc.radio(name))["TransmitPower"] == current
 
     def test_latest_power(self, svc, radios):
         for name in self._on(radios):
@@ -1769,17 +1809,23 @@ class TestE2EWifi:
 
     def test_per_antenna_rssi(self, svc, radios):
         for name in radios:
-            _ok(svc.per_antenna_rssi(name))
+            if not self._missing(radios, name):
+                _ok(svc.per_antenna_rssi(name))
 
-    def test_station_stats(self, svc):
+    def test_station_stats(self, svc, radios):
         main, _ = svc._access_points()
-        for name in main:
-            assert isinstance(json.loads(svc.station_stats(name))["status"], list), name
+        for name, access_point in main.items():
+            if not self._missing(radios, access_point["Radio"]):
+                assert isinstance(json.loads(svc.station_stats(name))["status"], list), name
 
-    def test_station_stats_by_number(self, svc):
+    def test_station_stats_by_number(self, svc, radios):
         """An Internet Box 4's access points also by number, e.g. 0 for wl0."""
         main, _ = svc._access_points()
-        numbers = {name: match.group(1) for name in main if (match := re.fullmatch(r"wl(\d+)", name))}
+        numbers = {
+            name: match.group(1)
+            for name, access_point in main.items()
+            if (match := re.fullmatch(r"wl(\d+)", name)) and not self._missing(radios, access_point["Radio"])
+        }
         if not numbers:
             pytest.skip("This router's access points have no numbers")
         for number in numbers.values():
@@ -2113,6 +2159,12 @@ class TestE2EWireguard:
     @pytest.fixture(scope="class")
     def svc(self, sm):
         return _make(Wireguard, sm)
+
+    @pytest.fixture(scope="class", autouse=True)
+    def _wireguard(self, svc):
+        """Skips the class on a router without WireGuard, e.g. an Internet Box 2."""
+        with _skip_if_unavailable():
+            svc.app_status()
 
     def test_app_status(self, svc):
         _ok(svc.app_status())

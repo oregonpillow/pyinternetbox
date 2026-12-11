@@ -4,6 +4,15 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+### Changed
+
+- **Wi-Fi power**: `wifi.power()` and `ibox wifi power` take the levels the radio supports (`TransmitPowerSupported` in `wifi.radio()`), e.g. 5 to 100 in steps of 5 on an Internet Box 5 Pro, and `"auto"` to let the router choose, e.g. `ibox wifi power 0 auto`. An Internet Box 2's radio was set to automatic. Other levels are refused before anything is sent, e.g. 0 on an Internet Box 5 Pro.
+
+### Fixed
+
+- **MCP server**: `remote_access` says WireGuard is "not on this router" on a router without it, e.g. an Internet Box 2, instead of showing errors.
+- **Grafana**: the Internet Box 5 Pro dashboard has its own ID and title, "Internetbox 5 Pro". It had the `Internetbox` dashboard's, so importing one replaced the other.
+
 ## [0.9.0] - 2026-12-10
 
 pyinternetbox works on the Internet Box 2, which only serves plain HTTP: give its address with `http://`. The exporter works on routers without a fiber port, temperature sensors or WireGuard, such as the Internet Box 2, and the Internet Box 5 Pro has a Grafana dashboard.
