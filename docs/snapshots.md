@@ -16,7 +16,13 @@ ibox diff before.json
 4 changes since 2026-12-11T16:00:00+01:00.
 ```
 
-`+` is a setting that was added, `-` one that was removed, and `~` one that changed. Changes that belong to a device give its name in brackets. The path is in the snapshot's `settings`, in `jq` notation: `jq '.settings.wifi.radios' before.json` shows the radios.
+In the changes:
+
+- `+` is a setting that was added
+- `-` is a setting that was removed
+- `~` is a setting that changed
+
+Changes that belong to a device give its name in brackets. The path is in the snapshot's `settings`, in `jq` notation: `jq '.settings.wifi.radios' before.json` shows the radios.
 
 `ibox diff` reads the router's settings now, with reads only. To compare two snapshots instead, give both: `ibox diff before.json after.json`. `--json` prints the changes as JSON. The summary and notes go to stderr, so the changes on stdout can be piped.
 
