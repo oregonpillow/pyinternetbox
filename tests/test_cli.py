@@ -50,6 +50,9 @@ _COMMANDS = [
     ("wireguard", "set_enabled"),
     ("scheduler", "override_device_schedule"),
     ("dhcp", "add_static_lease"),
+    ("wifi", "radio"),
+    ("wifi", "power"),
+    ("debug", "save_log_file"),
 ]
 
 
@@ -124,6 +127,20 @@ def test_union_argument_rejects_other_values(client: MagicMock) -> None:
 
 def test_union_argument_help_shows_values() -> None:
     assert "Channel (a whole number or 'auto')" in runner.invoke(cli.app, ["wifi", "set-channel", "--help"]).output
+
+
+@pytest.mark.parametrize(
+    ("args", "method", "kwargs"),
+    [
+        (["wifi", "radio", "2.4GHz"], "radio", {"id": "2.4GHz"}),
+        (["wifi", "radio", "0"], "radio", {"id": 0}),
+        (["wifi", "radio", "rad6g0"], "radio", {"id": "rad6g0"}),
+        (["wifi", "power", "6GHz", "auto"], "power", {"id": "6GHz", "power": "auto"}),
+    ],
+)
+def test_radio_by_band_number_or_name(client: MagicMock, args: list[str], method: str, kwargs: dict) -> None:
+    assert runner.invoke(cli.app, args).exit_code == 0
+    getattr(client.wifi, method).assert_called_once_with(**kwargs)
 
 
 def test_int_choice_option(client: MagicMock) -> None:
@@ -279,6 +296,31 @@ def test_text_is_printed_as_it_is(client: MagicMock) -> None:
     assert result.stdout == "QUJD\nRUZH\n"
 
 
+def test_save_log_file_says_how_to_see_when_its_saved(client: MagicMock) -> None:
+    """The output stays JSON: the note goes to stderr."""
+    result = runner.invoke(cli.app, ["debug", "save-log-file"])
+    assert result.exit_code == 0
+    assert result.stdout == '{\n  "status": true\n}\n'
+    assert "`ibox debug status` shows" in result.stderr
+    assert "--wait 600" in result.stderr
+    client.debug.save_log_file.assert_called_once_with(wait=0)
+    assert "`ibox debug status`" not in runner.invoke(cli.app, ["wifi", "radio", "0"]).stderr
+
+
+def test_save_log_file_waits(client: MagicMock) -> None:
+    result = runner.invoke(cli.app, ["debug", "save-log-file", "--wait", "600"])
+    assert result.exit_code == 0
+    assert result.stderr == "The log file is saved.\n"
+    client.debug.save_log_file.assert_called_once_with(wait=600)
+
+
+def test_save_log_file_not_saved_in_time(client: MagicMock) -> None:
+    client.debug.save_log_file.side_effect = TimeoutError("The router hadn't saved the log file after 60 seconds")
+    result = runner.invoke(cli.app, ["debug", "save-log-file", "--wait", "60"])
+    assert result.exit_code == 1
+    assert result.stderr == "The router hadn't saved the log file after 60 seconds\n"
+
+
 def test_router_errors_are_shown(client: MagicMock) -> None:
     """The library adds the router's reasons to the message (see test_api_client)."""
     response = requests.Response()
@@ -304,6 +346,15 @@ def test_login_errors_are_explained(client: MagicMock, error: Exception, message
     result = runner.invoke(cli.app, ["-H", "192.168.1.1", "wifi", "status"])
     assert result.exit_code == 1
     assert message in result.output
+
+
+def test_no_answer_by_name_mentions_ipv6(client: MagicMock) -> None:
+    """Through another DNS server, an Internet Box 5 Pro answered at Swisscom's public IPv6 address, but only the login."""
+    client.wifi.status.side_effect = requests.exceptions.ReadTimeout()
+    result = runner.invoke(cli.app, ["-H", "https://internetbox.swisscom.ch", "wifi", "status"])
+    assert result.exit_code == 1
+    assert "did not answer in time" in result.output
+    assert "over IPv6 only the login worked" in result.output
 
 
 @pytest.mark.parametrize(("scheme", "hint"), [("", True), ("https://", True), ("http://", False)])

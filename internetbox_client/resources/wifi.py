@@ -65,7 +65,7 @@ def _radio_interface(id: int | str) -> str:
     """A radio's name, e.g. "wifi0_bcm", from its number or name."""
     name = f"wifi{id}_bcm" if isinstance(id, int) or id.isdigit() else id
     if not re.fullmatch(r"[A-Za-z0-9_]+", name):
-        raise ValueError(f'A radio is a number or a name such as "rad5g0", got {id!r}')
+        raise ValueError(f'A radio is a band such as "5GHz", a number or a name such as "rad5g0", got {id!r}')
     return name
 
 
@@ -482,6 +482,16 @@ class Wifi(APIClient):
                 return access_point, radio, radios[radio]
         raise ValueError(f"This router has no {band} Wi-Fi network.")
 
+    def _find_radio(self, id: int | str) -> str:
+        """A radio's name from its number, its name or its band, e.g. "rad5g0" for "5GHz" on an Internet Box 5 Pro."""
+        if id not in _BANDWIDTHS:
+            return _radio_interface(id)
+        radios = self._mibs("lan").get("wlanradio") or {}
+        name = next((name for name, radio in radios.items() if radio.get("OperatingFrequencyBand") == id), None)
+        if name is None:
+            raise ValueError(f"This router has no {id} Wi-Fi radio.")
+        return name
+
     def _set_wlan_config(self, access_point: str, settings: dict) -> str:
         """Save an access point's settings. Raises unless the router answers with a null status, like the web UI."""
         return self._set_wlan_mibs(access_point, {"wlanvap": {access_point: settings}})
@@ -604,9 +614,11 @@ class Wifi(APIClient):
         """Get Wi-Fi radio settings
 
         Args:
-            id (int | str): radio number, as in the radio's name "wifi{id}_bcm" on an Internet Box 4, or its whole name,
-                e.g. "rad5g0" on an Internet Box 5 Pro. The names are under "wlanradio" in lan.mibs(). Which band a
-                radio serves differs between routers: OperatingFrequencyBand in the response shows it.
+            id (int | str): the radio's band, "2.4GHz", "5GHz" or "6GHz", which finds it on any model. Or its number,
+                as in the radio's name "wifi{id}_bcm" on an Internet Box 4, or its whole name, e.g. "rad5g0" on an
+                Internet Box 5 Pro. The names are under "wlanradio" in lan.mibs(). Which band a numbered radio serves
+                differs between routers: 0 is 5 GHz on an Internet Box 4, but 2.4 GHz on an Internet Box 2.
+                OperatingFrequencyBand in the response shows it.
 
         Returns:
             str: response content
@@ -614,7 +626,7 @@ class Wifi(APIClient):
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:get", data)
+        return self.post(f"/sysbus/NeMo/Intf/{self._find_radio(id)}:get", data)
 
     def spectrum_info(self, id: int | str) -> str:
         """Get spectrum information for a radio
@@ -622,14 +634,14 @@ class Wifi(APIClient):
         A radio that's off answers with an error (seen on an Internet Box 5 Pro).
 
         Args:
-            id (int | str): radio number or name: see radio().
+            id (int | str): the radio's band, e.g. "5GHz", number or name: see radio().
 
         Returns:
             str: response content
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:getSpectrumInfo", data)
+        return self.post(f"/sysbus/NeMo/Intf/{self._find_radio(id)}:getSpectrumInfo", data)
 
     @write
     def scan(self, id: int | str) -> str:
@@ -644,14 +656,14 @@ class Wifi(APIClient):
         The MCP server leaves it out.
 
         Args:
-            id (int | str): radio number or name: see radio().
+            id (int | str): the radio's band, e.g. "5GHz", number or name: see radio().
 
         Returns:
             str: response content, e.g. {"status": [{"SSID": "Neighbour", "BSSID": "...", "Channel": 1, ...}]}
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:scan", data, timeout=SCAN_TIMEOUT)
+        return self.post(f"/sysbus/NeMo/Intf/{self._find_radio(id)}:scan", data, timeout=SCAN_TIMEOUT)
 
     @write
     def power(self, id: int | str, power: int | Literal["auto"]) -> str:
@@ -663,7 +675,7 @@ class Wifi(APIClient):
             (RadioStatus "Up" in radio()).
 
         Args:
-            id (int | str): radio number or name: see radio().
+            id (int | str): the radio's band, e.g. "5GHz", number or name: see radio().
             power (int | str): a percentage of full power that the radio supports: TransmitPowerSupported in radio(),
                 e.g. 0, 25, 50, 75 or 100 on an Internet Box 4, or 5 to 100 in steps of 5 on an Internet Box 5 Pro.
                 "auto", or -1, lets the router choose: TransmitPower in radio() then reads -1, as an Internet Box 2's
@@ -676,7 +688,7 @@ class Wifi(APIClient):
             ValueError: if the radio doesn't support the power level.
 
         """
-        name = _radio_interface(id)
+        name = self._find_radio(id)
         level = -1 if power == "auto" else power
         supported = str((json.loads(self.radio(name)).get("status") or {}).get("TransmitPowerSupported") or "")
         allowed = tuple(int(p) for p in supported.split(",") if p.strip().lstrip("-").isdigit()) or (0, 25, 50, 75, 100, -1)
@@ -692,27 +704,27 @@ class Wifi(APIClient):
         A radio that's off answers with an error (seen on an Internet Box 5 Pro).
 
         Args:
-            id (int | str): radio number or name: see radio().
+            id (int | str): the radio's band, e.g. "5GHz", number or name: see radio().
 
         Returns:
             str: response content
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:getLatestPower", data)
+        return self.post(f"/sysbus/NeMo/Intf/{self._find_radio(id)}:getLatestPower", data)
 
     def per_antenna_rssi(self, id: int | str) -> str:
         """Get per-antenna RSSI for a radio
 
         Args:
-            id (int | str): radio number or name: see radio().
+            id (int | str): the radio's band, e.g. "5GHz", number or name: see radio().
 
         Returns:
             str: response content
 
         """
         data = {"parameters": {}}
-        return self.post(f"/sysbus/NeMo/Intf/{_radio_interface(id)}:getPerAntennaRssi", data)
+        return self.post(f"/sysbus/NeMo/Intf/{self._find_radio(id)}:getPerAntennaRssi", data)
 
     def station_stats(self, id: int | str) -> str:
         """The devices an access point has seen, and their traffic and signal since they last joined.

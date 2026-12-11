@@ -67,6 +67,15 @@ groups:
           summary: "The Internet Box's clock isn't synchronized"
           description: "The Internet Box hasn't synchronized its clock with its time servers for 30 minutes, so the times it shows and logs may be wrong."
 
+      - alert: InternetBoxTooHot
+        expr: internetbox_thermal_mitigation_active == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Internet Box is too hot"
+          description: "The Internet Box's thermal mitigation has been on for 5 minutes, as it's too hot. `ibox temperature sensor` shows its temperatures."
+
       - alert: InternetBoxSecondDHCPServer
         expr: internetbox_dhcp_second_server_detected == 1
         labels:

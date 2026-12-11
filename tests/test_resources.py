@@ -154,6 +154,56 @@ class TestDebug:
         getattr(svc, method)()
         assert _sent(mock_session_manager) == [request_]
 
+    class _Clock:
+        """time.monotonic() and time.sleep(), without sleeping."""
+
+        def __init__(self) -> None:
+            self.now = 0.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def sleep(self, seconds: float) -> None:
+            self.now += seconds
+
+    def _saving(self, sm: MagicMock, statuses: list[str], monkeypatch: pytest.MonkeyPatch) -> Debug:
+        """A router whose status() shows these FileStatus values in turn, then the last one."""
+        answers = [json.dumps({"status": {"FileStatus": status, "GenerateFile": False}}) for status in statuses]
+        _answering(sm, {"/sysbus/NMC/Debug/DebugFile:get": lambda: answers.pop(0) if len(answers) > 1 else answers[0]})
+        monkeypatch.setattr("internetbox_client.resources.debug.time", self._Clock())
+        return _make_resource(Debug, sm)
+
+    @pytest.mark.parametrize(
+        "statuses",
+        [
+            # An Internet Box 5 Pro still showed the last file's "Ready" for a moment after it answered.
+            ["Ready", "Ready", "Generating", "Generating", "Ready"],
+            ["Generating", "Ready"],
+            ["Idle", "Generating", "Ready"],  # the first log file
+        ],
+    )
+    def test_save_log_file_waits_until_saved(
+        self, mock_session_manager: MagicMock, monkeypatch: pytest.MonkeyPatch, statuses: list
+    ) -> None:
+        svc = self._saving(mock_session_manager, statuses, monkeypatch)
+        assert svc.save_log_file(wait=600) == '{"status": true}'
+        reads = [call for call in mock_session_manager.post.call_args_list if call[0][0].endswith("DebugFile:get")]
+        assert len(reads) == len(statuses)
+
+    def test_save_log_file_already_saved(self, mock_session_manager: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A router that never leaves "Ready" has saved the file already: no TimeoutError."""
+        svc = self._saving(mock_session_manager, ["Ready"], monkeypatch)
+        svc.save_log_file(wait=600)
+
+    def test_save_log_file_times_out(self, mock_session_manager: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        svc = self._saving(mock_session_manager, ["Ready", "Generating"], monkeypatch)
+        with pytest.raises(TimeoutError, match="hadn't saved the log file after 60 seconds: its FileStatus is still 'Generating'"):
+            svc.save_log_file(wait=60)
+
+    def test_save_log_file_without_waiting(self, mock_session_manager: MagicMock) -> None:
+        _make_resource(Debug, mock_session_manager).save_log_file()
+        assert [call[0][0] for call in mock_session_manager.post.call_args_list] == ["/sysbus/NMC/Debug/DebugFile:set"]
+
 
 # ── DECT ──────────────────────────────────────────────────────────────
 
@@ -2577,6 +2627,59 @@ class TestWifi:
         getattr(svc, method)(id=id)
         assert mock_session_manager.post.call_args[0][:2] == (f"/sysbus/NeMo/Intf/{name}:{function}", {"parameters": {}})
 
+    # The radios' bands in lan.mibs(), as seen on each model: an Internet Box 2 numbers them the other way round from an
+    # Internet Box 4.
+    _IB2_RADIOS = {"wifi0_bcm": "2.4GHz", "wifi1_bcm": "5GHz"}
+    _IB4_RADIOS = {"wifi0_bcm": "5GHz", "wifi1_bcm": "2.4GHz"}
+    _5_PRO_RADIOS = {"rad2g0": "2.4GHz", "rad5g0": "5GHz", "rad6g0": "6GHz"}
+
+    @staticmethod
+    def _radios(sm: MagicMock, radios: dict[str, str], radio: dict | None = None) -> Wifi:
+        """A router with these radios, which answers a radio's settings with *radio*."""
+        mibs = json.dumps({"status": {"wlanradio": {name: {"OperatingFrequencyBand": band} for name, band in radios.items()}}})
+        answer = json.dumps({"status": radio or {}})
+        sm.post.side_effect = lambda endpoint, *args, **kwargs: mibs if endpoint == "/sysbus/NeMo/Intf/lan:getMIBs" else answer
+        return _make_resource(Wifi, sm)
+
+    @pytest.mark.parametrize(
+        "method,function",
+        [
+            ("radio", "get"),
+            ("spectrum_info", "getSpectrumInfo"),
+            ("scan", "scan"),
+            ("latest_power", "getLatestPower"),
+            ("per_antenna_rssi", "getPerAntennaRssi"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "radios,band,name",
+        [
+            (_IB2_RADIOS, "2.4GHz", "wifi0_bcm"),
+            (_IB4_RADIOS, "2.4GHz", "wifi1_bcm"),
+            (_IB4_RADIOS, "5GHz", "wifi0_bcm"),
+            (_5_PRO_RADIOS, "6GHz", "rad6g0"),
+        ],
+    )
+    def test_radio_by_band(
+        self, mock_session_manager: MagicMock, method: str, function: str, radios: dict[str, str], band: str, name: str
+    ) -> None:
+        """The band finds the radio on any model, whatever its number or name."""
+        getattr(self._radios(mock_session_manager, radios), method)(id=band)
+        assert mock_session_manager.post.call_args[0][:2] == (f"/sysbus/NeMo/Intf/{name}:{function}", {"parameters": {}})
+
+    def test_power_by_band(self, mock_session_manager: MagicMock) -> None:
+        """On an Internet Box 2, "2.4GHz" is wifi0_bcm, as wifi.power(0, ...) was."""
+        svc = self._radios(mock_session_manager, self._IB2_RADIOS, {"TransmitPowerSupported": self._IB2_POWERS})
+        svc.power("2.4GHz", "auto")
+        data = mock_session_manager.post.call_args[0][1]
+        assert data["parameters"]["mibs"]["wlanradio"] == {"wifi0_bcm": {"PersistentEnable": True, "TransmitPower": -1}}
+
+    def test_radio_by_band_the_router_does_not_have(self, mock_session_manager: MagicMock) -> None:
+        svc = self._radios(mock_session_manager, self._IB4_RADIOS)
+        with pytest.raises(ValueError, match="This router has no 6GHz Wi-Fi radio."):
+            svc.radio("6GHz")
+        assert [call[0][0] for call in mock_session_manager.post.call_args_list] == ["/sysbus/NeMo/Intf/lan:getMIBs"]
+
     def test_scan_waits_longer(self, mock_session_manager: MagicMock) -> None:
         """An Internet Box 5 Pro took 38 s to scan 6 GHz, more than the session's 30 s."""
         _make_resource(Wifi, mock_session_manager).scan("rad6g0")
@@ -2618,7 +2721,7 @@ class TestWifi:
     def test_radio_refuses_other_names(self, mock_session_manager: MagicMock, method: str, id: int | str) -> None:
         svc = _make_resource(Wifi, mock_session_manager)
         arguments = {"power": 50} if method == "power" else {}
-        with pytest.raises(ValueError, match="A radio is a number or a name"):
+        with pytest.raises(ValueError, match='A radio is a band such as "5GHz", a number or a name'):
             getattr(svc, method)(id=id, **arguments)
         mock_session_manager.post.assert_not_called()
 

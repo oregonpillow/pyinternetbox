@@ -261,6 +261,19 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
                 description="Hardware temperature sensor reading in °C",
             )
 
+    @collector.register_collector
+    def collect_thermal_mitigation(col: InternetBoxCollector) -> None:
+        data = _read_if_there(client.mitigation.status)
+        if data is None:
+            return
+        # Only "Mitigation" is on: an Internet Box 5 Pro answers "Monitoring" all the time, an Internet Box 4 "Disabled".
+        col.update_gauge(
+            name="internetbox_thermal_mitigation_active",
+            value=int((data.get("status") or {}).get("Status") == "Mitigation"),
+            labels=None,
+            description="1 while the router is too hot and its thermal mitigation is on, 0 otherwise",
+        )
+
     # ── Wi-Fi radios and access points ─────────────────────────────
     # The Wi-Fi's and the guest Wi-Fi's access points by name, with their band, their radio and whether they're the
     # guest Wi-Fi's, e.g. {"wl0": ("5GHz", "wifi0_bcm", False), "wlguest2": ("2.4GHz", "wifi1_bcm", True)}. Finding them

@@ -139,6 +139,26 @@ tests:
               summary: "The Internet Box's clock isn't synchronized"
               description: "The Internet Box hasn't synchronized its clock with its time servers for 30 minutes, so the times it shows and logs may be wrong."
 
+  # Too hot from 1m to 9m: fires after 5 minutes, and stops once it has cooled down.
+  - interval: 1m
+    input_series:
+      - series: "internetbox_thermal_mitigation_active"
+        values: "0 1x8 0x3"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: InternetBoxTooHot
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: InternetBoxTooHot
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The Internet Box is too hot"
+              description: "The Internet Box's thermal mitigation has been on for 5 minutes, as it's too hot. `ibox temperature sensor` shows its temperatures."
+      - eval_time: 11m
+        alertname: InternetBoxTooHot
+        exp_alerts: []
+
   - interval: 1m
     input_series:
       - series: "internetbox_dhcp_second_server_detected"

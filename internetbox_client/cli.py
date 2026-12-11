@@ -9,7 +9,7 @@ import json
 import threading
 import types
 import typing
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Annotated, NoReturn, Optional
 
 import requests
@@ -89,6 +89,7 @@ def _make_client() -> InternetBoxClient:
 _DEFAULT_HOST_HINT = (
     "internetbox.swisscom.ch only reaches your router if your DNS resolves it to the router's LAN address. "
     "Custom DNS servers (Pi-hole, AdGuard, 1.1.1.1, ...) return Swisscom's public address instead. "
+    "An Internet Box 5 Pro answers there too, but over IPv6 only the login worked: later requests hung. "
     "Check with `getent hosts internetbox.swisscom.ch` (Linux) or pass the router IP, e.g. --host 192.168.1.1."
 )
 _LOGIN_REFUSED = (
@@ -142,6 +143,21 @@ def _fail(message: str, hint: bool = False) -> NoReturn:
 
 # Commands that ask before running, unless given --yes: the question, and whether to ask, given the method's arguments.
 _CONFIRM = QUESTIONS
+
+# What to say after a command's answer, given all of the method's arguments, or None. On stderr, so the output stays JSON.
+_AFTERWARDS: dict[tuple[str, str], Callable[[Mapping[str, object]], str | None]] = {
+    ("debug", "save_log_file"): lambda args: (
+        "The log file is saved."
+        if args.get("wait")
+        else 'The router saves the log file after answering: `ibox debug status` shows "FileStatus": "Ready" once it\'s saved, '
+        "or wait for it with --wait 600. It took 40 seconds on an Internet Box 5 Pro, and several minutes on an Internet Box 2."
+    )
+}
+
+
+def _say_afterwards(attr_name: str, method_name: str, args: Mapping[str, object]) -> None:
+    if (say := _AFTERWARDS.get((attr_name, method_name))) and (note := say(args)):
+        typer.echo(note, err=True)
 
 
 def _base_type(ann: object) -> object:
@@ -292,6 +308,7 @@ def _build_command_func(attr_name: str, method_name: str, params: list[tuple[str
         with _friendly_errors(), _make_client() as client:
             resource = getattr(client, a)
             _output(getattr(resource, m)(**call_kwargs))
+        _say_afterwards(a, m, call_kwargs)
 
     ns["_invoke"] = _invoke
     return cmd
@@ -310,6 +327,7 @@ def _register_command(
             def cmd():
                 with _friendly_errors(), _make_client() as client:
                     _output(getattr(getattr(client, a), m)())
+                _say_afterwards(a, m, {})
 
         _make_no_param_cmd()
     else:

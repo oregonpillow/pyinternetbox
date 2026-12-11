@@ -120,6 +120,8 @@ are counters that count since the router last booted.
 | `internetbox_memory_cached_bytes`           |                         | Memory the router uses to cache files, and frees when needed                                                                                                                                  |
 | `internetbox_wan_line_disconnections_total` |                         | By the router's name for it, the times the internet line went down at the physical layer, e.g. the fiber's light signal. It's unknown whether the count starts again when the router restarts |
 | `internetbox_time_synchronized`             |                         | 1 while the router's clock is synchronized with its time servers, 0 otherwise                                                                                                                 |
+| `internetbox_temperature_celsius`           | `sensor`, `status`      | Each temperature sensor's reading, in °C, e.g. the processor's (`cpu`) and each Wi-Fi radio's                                                                                                 |
+| `internetbox_thermal_mitigation_active`     |                         | 1 while the router is too hot and its thermal mitigation is on, as its web interface warns, 0 otherwise                                                                                       |
 
 - **"Is the internet down?"** → `internetbox_wan_connected == 0`. `internetbox_device_internetbox_gpon_up_state` only
   shows whether the fiber line is up.
@@ -129,6 +131,10 @@ are counters that count since the router last booted.
   `internetbox_memory_total_bytes - internetbox_memory_free_bytes - internetbox_memory_buffered_bytes - internetbox_memory_cached_bytes`.
 - An Internet Box 5 Pro without an internet connection had `internetbox_time_synchronized` 0: its clock's status was
   `Disabled` (`ibox sysbus time-status`).
+- **"Is the router too hot?"** → `internetbox_thermal_mitigation_active == 1`. The router reports its thermal
+  mitigation as on only while it's too hot: otherwise an Internet Box 4 reported it as `Disabled`, and an Internet Box
+  5 Pro as `Monitoring`, at 57 to 70 °C, both of which count as 0 (`ibox mitigation status`).
+- An Internet Box 5 Pro's radios that are off read -274 °C, so their temperatures are left out.
 
 ## Device metrics
 
@@ -271,7 +277,7 @@ aren't listed.
 The exporter reads the router in parts, its collectors, e.g. `devices` or `wifi_stations`. If one fails, e.g. while the
 router restarts, its metrics keep the values they had, and the exporter logs the error.
 Metrics of what a router doesn't have are left out, and their collectors still count as working, e.g. on an Internet
-Box 2: temperatures, WireGuard, `internetbox_veip_*` and the fifth Ethernet port's.
+Box 2: temperatures, thermal mitigation, WireGuard, `internetbox_veip_*` and the fifth Ethernet port's.
 
 | Metric                                            | Labels      | What it shows                                                    |
 | ------------------------------------------------- | ----------- | ---------------------------------------------------------------- |
@@ -302,6 +308,7 @@ Prometheus then shows the alerts on its Alerts page. To be notified, e.g. by ema
 | `InternetBoxRestarted`            | info     | The router started less than 15 minutes ago                                                   |
 | `InternetBoxMemoryHigh`           | warning  | The router has used over 90 % of its memory for 15 minutes. An Internet Box 4 used about 35 % |
 | `InternetBoxClockNotSynchronized` | warning  | The router's clock hasn't been synchronized for 30 minutes                                    |
+| `InternetBoxTooHot`               | warning  | The router has been too hot for 5 minutes: its thermal mitigation is on                       |
 | `InternetBoxSecondDHCPServer`     | warning  | The router has noticed another DHCP server on the home network                                |
 | `InternetBoxLoginFailures`        | warning  | Someone logged in to the router with a wrong password in the last 15 minutes                  |
 | `InternetBoxDynDNSNotUpdated`     | warning  | A DynDNS host name hasn't been up to date for 30 minutes                                      |

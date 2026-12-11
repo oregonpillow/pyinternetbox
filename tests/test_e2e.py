@@ -360,10 +360,11 @@ class TestE2EDebug:
 
     @pytest.mark.destructive
     def test_save_logs(self, svc):
-        """Save Wi-Fi debug information and a log file on the router, replacing the ones saved there before."""
+        """Save Wi-Fi debug information and a log file on the router, replacing the ones saved there before, and wait
+        until it's saved: 40 seconds on an Internet Box 5 Pro, several minutes on an Internet Box 2."""
         _no_errors(svc.save_wifi_logs())
-        _no_errors(svc.save_log_file())
-        assert _wait_for(lambda: _payload(svc.status())["FileStatus"] == "Ready", timeout=60)
+        _no_errors(svc.save_log_file(wait=600))
+        assert _payload(svc.status())["FileStatus"] == "Ready"
 
 
 # ── DECT ──────────────────────────────────────────────────────────────────────
@@ -1785,6 +1786,12 @@ class TestE2EWifi:
             pytest.skip("This router's radios have no numbers")
         for name, number in numbers.items():
             assert _payload(svc.radio(int(number)))["Name"] == name
+
+    def test_radio_by_band(self, svc, radios):
+        """Each radio also by its band, e.g. "2.4GHz" for an Internet Box 2's wifi0_bcm and an Internet Box 4's wifi1_bcm."""
+        for name in radios:
+            band = _payload(svc.radio(name))["OperatingFrequencyBand"]
+            assert _payload(svc.radio(band))["Name"] == name
 
     def test_spectrum_info(self, svc, radios):
         for name in self._on(radios):

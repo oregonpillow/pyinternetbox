@@ -349,6 +349,16 @@ def test_temperatures_below_absolute_zero_are_left_out() -> None:
     }
 
 
+@pytest.mark.parametrize(("status", "active"), [("Mitigation", 1), ("Monitoring", 0), ("Disabled", 0)])
+def test_thermal_mitigation(status: str, active: int) -> None:
+    """On only for "Mitigation": an Internet Box 5 Pro answers "Monitoring" all the time, an Internet Box 4 "Disabled"."""
+    client = _client()
+    client.mitigation.status.return_value = json.dumps({"status": {"Status": status}})
+    col = _collector(client, "collect_thermal_mitigation")
+    col._run_callbacks()
+    assert _samples(col) == {"internetbox_thermal_mitigation_active": active}
+
+
 def test_uptime() -> None:
     client = _client()
     client.devices.info.return_value = json.dumps({"status": {"Manufacturer": "Arcadyan", "UpTime": 220096, "NumberOfReboots": 1}})
@@ -518,7 +528,7 @@ def _ethernet_port(port: int) -> str:
 
 
 class TestWhatTheRouterDoesNotHave:
-    """An Internet Box 2 has no fiber port, temperature sensors, WireGuard nor ETH4: it answers HTTP 404."""
+    """An Internet Box 2 has no fiber port, temperature sensors, thermal mitigation, WireGuard nor ETH4: it answers HTTP 404."""
 
     def test_lan_ports(self) -> None:
         client = _client()
@@ -535,6 +545,7 @@ class TestWhatTheRouterDoesNotHave:
         ("collector", "read"),
         [
             ("collect_temperature", lambda client: client.temperature.sensor),
+            ("collect_thermal_mitigation", lambda client: client.mitigation.status),
             ("collect_wireguard", lambda client: client.wireguard.server_status),
             ("collect_veip", lambda client: client.sysbus.veip),
         ],
