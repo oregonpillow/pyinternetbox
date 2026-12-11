@@ -4,6 +4,14 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-11
+
+Save the router's settings in a snapshot, and see later which of them changed with `ibox diff`: after trying something out, after an AI app changed settings, or after a firmware update.
+
+### Added
+
+- **Snapshots**: `ibox snapshot before.json` saves the router's settings to a file, and `ibox diff before.json` shows which changed since, e.g. `~ wifi.radios["5GHz"].channel: 36 -> "auto"`. A snapshot has the settings pyinternetbox can change, from Wi-Fi to the firewall, read with reads only, and leaves out live values, such as connected devices. Passwords and keys show as `"<hidden>"` unless you give `--show-secrets`, and the file is only readable by you on Linux and macOS. `ibox diff before.json after.json` compares two snapshots, and `--json` prints the changes as JSON. In Python, they're `snapshot.take()`, `snapshot.diff()`, `snapshot.save()` and `snapshot.load()`. See [Snapshots](https://oregonpillow.github.io/pyinternetbox/snapshots/).
+
 ## [0.11.0] - 2026-12-11
 
 Give a Wi-Fi radio by its band, e.g. `ibox wifi radio 2.4GHz`, which finds it on any model, whatever its number or name. The exporter shows when the router is too hot, with an alert for it, and `ibox debug save-log-file --wait 600` waits until the router has saved its log file.
@@ -270,7 +278,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.8.0...v0.9.0
