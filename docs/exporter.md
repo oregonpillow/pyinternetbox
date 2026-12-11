@@ -104,24 +104,27 @@ are counters that count since the router last booted.
 ## Restart metrics
 
 `internetbox_boots_total` counts how often the router has started: after a restart, a firmware upgrade or a power cut.
-`internetbox_uptime_seconds` is the time since it last started.
+`internetbox_uptime_seconds` is the time since it last started. `internetbox_network_processor_reboots_total` counts
+the restarts after its network processor failed (see [Router metrics](#router-metrics)).
 
 - **"Did the router restart in the last day?"** → `increase(internetbox_boots_total[1d]) > 0`.
 - `ibox nmc reboot-history` shows when and why it started the last 10 times.
 
 ## Router metrics
 
-| Metric                                      | Labels                  | What it shows                                                                                                                                                                                 |
-| ------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `internetbox_wan_connected`                 | `link_type`, `protocol` | 1 while the internet connection is up, as the web interface shows it: the line is up and the router has its address from the provider, 0 otherwise                                            |
-| `internetbox_memory_total_bytes`            |                         | The router's memory (RAM)                                                                                                                                                                     |
-| `internetbox_memory_free_bytes`             |                         | Memory the router doesn't use                                                                                                                                                                 |
-| `internetbox_memory_buffered_bytes`         |                         | Memory the router uses for buffers, and frees when needed                                                                                                                                     |
-| `internetbox_memory_cached_bytes`           |                         | Memory the router uses to cache files, and frees when needed                                                                                                                                  |
-| `internetbox_wan_line_disconnections_total` |                         | By the router's name for it, the times the internet line went down at the physical layer, e.g. the fiber's light signal. It's unknown whether the count starts again when the router restarts |
-| `internetbox_time_synchronized`             |                         | 1 while the router's clock is synchronized with its time servers, 0 otherwise                                                                                                                 |
-| `internetbox_temperature_celsius`           | `sensor`, `status`      | Each temperature sensor's reading, in °C, e.g. the processor's (`cpu`) and each Wi-Fi radio's                                                                                                 |
-| `internetbox_thermal_mitigation_active`     |                         | 1 while the router is too hot and its thermal mitigation is on, as its web interface warns, 0 otherwise                                                                                       |
+| Metric                                         | Labels                  | What it shows                                                                                                                                                                                 |
+| ---------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internetbox_wan_connected`                    | `link_type`, `protocol` | 1 while the internet connection is up, as the web interface shows it: the line is up and the router has its address from the provider, 0 otherwise                                            |
+| `internetbox_memory_total_bytes`               |                         | The router's memory (RAM)                                                                                                                                                                     |
+| `internetbox_memory_free_bytes`                |                         | Memory the router doesn't use                                                                                                                                                                 |
+| `internetbox_memory_buffered_bytes`            |                         | Memory the router uses for buffers, and frees when needed                                                                                                                                     |
+| `internetbox_memory_cached_bytes`              |                         | Memory the router uses to cache files, and frees when needed                                                                                                                                  |
+| `internetbox_wan_line_disconnections_total`    |                         | By the router's name for it, the times the internet line went down at the physical layer, e.g. the fiber's light signal. It's unknown whether the count starts again when the router restarts |
+| `internetbox_time_synchronized`                |                         | 1 while the router's clock is synchronized with its time servers, 0 otherwise                                                                                                                 |
+| `internetbox_temperature_celsius`              | `sensor`, `status`      | Each temperature sensor's reading, in °C, e.g. the processor's (`cpu`) and each Wi-Fi radio's                                                                                                 |
+| `internetbox_thermal_mitigation_active`        |                         | 1 while the router is too hot and its thermal mitigation is on, as its web interface warns, 0 otherwise                                                                                       |
+| `internetbox_network_processor_failures_total` |                         | Times the health monitor of the router's network processor, which forwards its traffic, found it failing                                                                                      |
+| `internetbox_network_processor_reboots_total`  |                         | Times the router restarted as its network processor failed                                                                                                                                    |
 
 - **"Is the internet down?"** → `internetbox_wan_connected == 0`. `internetbox_device_internetbox_gpon_up_state` only
   shows whether the fiber line is up.
@@ -135,6 +138,12 @@ are counters that count since the router last booted.
   mitigation as on only while it's too hot: otherwise an Internet Box 4 reported it as `Disabled`, and an Internet Box
   5 Pro as `Monitoring`, at 57 to 70 °C, both of which count as 0 (`ibox mitigation status`).
 - An Internet Box 5 Pro's radios that are off read -274 °C, so their temperatures are left out.
+- **"Did the router's network processor fail?"** → `increase(internetbox_network_processor_failures_total[1h]) > 0`.
+  By their names, its health monitor's checks are of the buffers in use, the packets dropped on their way to the main
+  processor, and the processor's errors. On an Internet Box 5 Pro, only a failure of the buffers' check restarts the
+  router. It counted no failures, so these metrics are untested with real ones, and it's unknown whether the counts
+  start again when the router restarts. `ibox nmc network-processor-health` shows the counts, and
+  `--check BufferAllocated`, `CpuRxDiscard` or `ErrorLog` one check's.
 
 ## Device metrics
 
@@ -301,20 +310,21 @@ rule_files:
 Prometheus then shows the alerts on its Alerts page. To be notified, e.g. by email or in a chat app, set up
 [Alertmanager](https://prometheus.io/docs/alerting/latest/overview/).
 
-| Alert                             | Severity | Fires when                                                                                    |
-| --------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
-| `InternetBoxInternetDown`         | critical | The internet connection has been down for 2 minutes                                           |
-| `InternetBoxLineDropped`          | warning  | The internet line went down in the last hour (`internetbox_wan_line_disconnections_total`)    |
-| `InternetBoxRestarted`            | info     | The router started less than 15 minutes ago                                                   |
-| `InternetBoxMemoryHigh`           | warning  | The router has used over 90 % of its memory for 15 minutes. An Internet Box 4 used about 35 % |
-| `InternetBoxClockNotSynchronized` | warning  | The router's clock hasn't been synchronized for 30 minutes                                    |
-| `InternetBoxTooHot`               | warning  | The router has been too hot for 5 minutes: its thermal mitigation is on                       |
-| `InternetBoxSecondDHCPServer`     | warning  | The router has noticed another DHCP server on the home network                                |
-| `InternetBoxLoginFailures`        | warning  | Someone logged in to the router with a wrong password in the last 15 minutes                  |
-| `InternetBoxDynDNSNotUpdated`     | warning  | A DynDNS host name hasn't been up to date for 30 minutes                                      |
-| `InternetBoxPhoneLineDown`        | warning  | A phone line that's on hasn't worked for 10 minutes                                           |
-| `InternetBoxCollectorFailing`     | warning  | One of the exporter's collectors has failed for 5 minutes, so its metrics are out of date     |
-| `InternetBoxExporterDown`         | warning  | Prometheus hasn't reached the exporter for 5 minutes                                          |
+| Alert                               | Severity | Fires when                                                                                    |
+| ----------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
+| `InternetBoxInternetDown`           | critical | The internet connection has been down for 2 minutes                                           |
+| `InternetBoxLineDropped`            | warning  | The internet line went down in the last hour (`internetbox_wan_line_disconnections_total`)    |
+| `InternetBoxRestarted`              | info     | The router started less than 15 minutes ago                                                   |
+| `InternetBoxMemoryHigh`             | warning  | The router has used over 90 % of its memory for 15 minutes. An Internet Box 4 used about 35 % |
+| `InternetBoxClockNotSynchronized`   | warning  | The router's clock hasn't been synchronized for 30 minutes                                    |
+| `InternetBoxTooHot`                 | warning  | The router has been too hot for 5 minutes: its thermal mitigation is on                       |
+| `InternetBoxNetworkProcessorFailed` | warning  | The router's network processor failed in the last hour, as its health monitor found           |
+| `InternetBoxSecondDHCPServer`       | warning  | The router has noticed another DHCP server on the home network                                |
+| `InternetBoxLoginFailures`          | warning  | Someone logged in to the router with a wrong password in the last 15 minutes                  |
+| `InternetBoxDynDNSNotUpdated`       | warning  | A DynDNS host name hasn't been up to date for 30 minutes                                      |
+| `InternetBoxPhoneLineDown`          | warning  | A phone line that's on hasn't worked for 10 minutes                                           |
+| `InternetBoxCollectorFailing`       | warning  | One of the exporter's collectors has failed for 5 minutes, so its metrics are out of date     |
+| `InternetBoxExporterDown`           | warning  | Prometheus hasn't reached the exporter for 5 minutes                                          |
 
 - `InternetBoxExporterDown` looks for the scrape job `pyinternetbox`, as in the example config above. If yours has
   another name, change `job="pyinternetbox"`.

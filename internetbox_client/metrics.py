@@ -522,6 +522,27 @@ def register_metrics(collector: InternetBoxCollector, client: InternetBoxClient)
         )
 
     @collector.register_collector
+    def collect_network_processor(col: InternetBoxCollector) -> None:
+        data = _read_if_there(client.nmc.network_processor_health)
+        if data is None:
+            return
+        status = data.get("status") or {}
+        if "FailureCount" in status:
+            col.update_counter(
+                name="internetbox_network_processor_failures",
+                value=status["FailureCount"],
+                labels=None,
+                description="Times the health monitor of the Internet Box's network processor, which forwards its traffic, found it failing",
+            )
+        if "RebootCount" in status:
+            col.update_counter(
+                name="internetbox_network_processor_reboots",
+                value=status["RebootCount"],
+                labels=None,
+                description="Times the Internet Box restarted as its network processor failed",
+            )
+
+    @collector.register_collector
     def collect_uptime(col: InternetBoxCollector) -> None:
         data = json.loads(client.devices.info())
         col.update_gauge(

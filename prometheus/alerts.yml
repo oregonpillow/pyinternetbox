@@ -76,6 +76,14 @@ groups:
           summary: "The Internet Box is too hot"
           description: "The Internet Box's thermal mitigation has been on for 5 minutes, as it's too hot. `ibox temperature sensor` shows its temperatures."
 
+      - alert: InternetBoxNetworkProcessorFailed
+        expr: increase(internetbox_network_processor_failures_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Internet Box's network processor failed"
+          description: "The health monitor of the Internet Box's network processor, which forwards its traffic, found it failing in the last hour. `ibox nmc network-processor-health --check BufferAllocated`, `CpuRxDiscard` or `ErrorLog` shows which check failed."
+
       - alert: InternetBoxSecondDHCPServer
         expr: internetbox_dhcp_second_server_detected == 1
         labels:

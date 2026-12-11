@@ -50,12 +50,14 @@ The last three aren't in the web interface. [LiveboxMonitor](https://github.com/
 
 Reads that aren't in the web interface either, which the exporter could use. What they count is known from their names and answers only:
 
-- The network processor's health monitor → `NMC.BCMRunner.HealthMonitor:get` (`FailureCount`, `RebootCount`)
-- The devices far from a Wi-Fi access point → `NeMo.Intf.{id}:getFarAssociatedDevicesCount`
 - Samples of each Wi-Fi device's signal, throughput and link speed → `SSW.FeatureConfig.LongStats:getLongHistoryStats`
-- The internet connection's type, e.g. `GPON_DHCP` → `NetMaster:getWANMode`
 - The phone book's contacts and its limit (500) → `Phonebook:getNumberOfContacts`, `getMaxNumberOfContacts`
 - The prefixes for DHCPv6 prefix delegation → `DHCPv6.Server:getPDPrefixInformation`, on an Internet Box 5 Pro: empty with prefix delegation off. `dhcp.ipv6_prefix_information()` has the delegated prefix, and `dhcp.ipv6_prefix_leases()` the routers it went to.
+
+Reads the exporter doesn't need, as its metrics already show what they answer:
+
+- The devices far from a Wi-Fi access point → `NeMo.Intf.{id}:getFarAssociatedDevicesCount` (`threshold`). On an Internet Box 5 Pro, it counted the devices on the access point, e.g. `vap5g0priv`, with a signal below `threshold` dBm, or all of them without one. The exporter's `internetbox_device_signal_strength` has each Wi-Fi device's signal.
+- The internet connection's type, e.g. `GPON_DHCP` → `NetMaster:getWANMode`. The exporter's `internetbox_wan_connected` has it as its `link_type` and `protocol` labels, e.g. `gpon` and `dhcp`.
 
 ## Left out on purpose
 

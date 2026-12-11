@@ -18,6 +18,7 @@ _ROUTER_NETWORKS = {
     "the router's apbridge network": ipaddress.IPv4Network("10.129.0.0/16"),
 }
 _MAX_ROUTES = 10  # the web UI's limit
+_HEALTH_CHECKS = ("BufferAllocated", "CpuRxDiscard", "ErrorLog")
 
 
 def _route_network(destination: str) -> ipaddress.IPv4Network:
@@ -86,6 +87,30 @@ class NMC(APIClient):
         """
         data = {"parameters": {}}
         return self.post("/sysbus/NMC/Debug/L1Disconnection:get", data)
+
+    def network_processor_health(self, check: str | None = None) -> str:
+        """Read the health monitor of the router's network processor, the Broadcom Runner, which forwards its traffic.
+
+        Seen on an Internet Box 5 Pro, it runs three checks, by their names of the processor's buffers in use,
+        ``BufferAllocated``, the packets it dropped on their way to the main processor, ``CpuRxDiscard``, and its
+        errors, ``ErrorLog``. Each has its ``Value``, ``FailureCount``, the time of the last failure, ``FailureDate``,
+        ``Reboot``, whether a failure restarts the router (only ``BufferAllocated``'s), and ``RebootCount``. Without a
+        check, the answer is the whole monitor's: ``Enable``, ``FailureCount``, ``FailureDate`` and ``RebootCount``.
+        Never failing, the counts were 0 and the dates "0001-01-01T00:00:00Z". What makes a check fail, and whether the
+        counts start again when the router restarts, is unknown. Not in the web interface.
+
+        Args:
+            check (str | None): "BufferAllocated", "CpuRxDiscard" or "ErrorLog". Default is None, the whole monitor's.
+
+        Returns:
+            str: response content, e.g. {"status": {"Enable": true, "FailureDate": "0001-01-01T00:00:00Z",
+            "FailureCount": 0, "RebootCount": 0}}
+
+        """
+        if check not in (None, *_HEALTH_CHECKS):
+            raise ValueError(f"check must be one of {', '.join(_HEALTH_CHECKS)}, got {check!r}")
+        data = {"parameters": {}}
+        return self.post(f"/sysbus/NMC/BCMRunner/HealthMonitor{f'/{check}' if check else ''}:get", data)
 
     def wan_status(self, details: bool = False) -> str:
         """Get the internet connection's status: link type and state, protocol and connection state.

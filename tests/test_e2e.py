@@ -1218,6 +1218,14 @@ class TestE2ENMC:
         assert isinstance(status["Count"], int)
         assert isinstance(status["LastOccurrence"], str)
 
+    def test_network_processor_health(self, svc):
+        with _skip_if_unavailable():
+            status = _payload(svc.network_processor_health())
+        assert isinstance(status["FailureCount"], int)
+        assert isinstance(status["RebootCount"], int)
+        with _skip_if_unavailable():
+            assert isinstance(_payload(svc.network_processor_health("BufferAllocated"))["Reboot"], bool)
+
     def test_wan_status(self, svc):
         _ok(svc.wan_status())
 

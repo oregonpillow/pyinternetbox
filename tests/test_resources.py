@@ -1893,11 +1893,23 @@ class TestNMC:
             ("reboot_info", "/sysbus/NMC/Reboot:get", {}),
             ("reboot_history", "/sysbus/NMC/Reboot/Reboot:get", {}),
             ("line_disconnections", "/sysbus/NMC/Debug/L1Disconnection:get", {}),
+            ("network_processor_health", "/sysbus/NMC/BCMRunner/HealthMonitor:get", {}),
         ],
     )
     def test_reads_need_the_password(self, mock_session_manager: MagicMock, method: str, endpoint: str, parameters: dict) -> None:
         getattr(_make_resource(NMC, mock_session_manager), method)()
         mock_session_manager.post.assert_called_once_with(endpoint, {"parameters": parameters}, True)
+
+    @pytest.mark.parametrize("check", ["BufferAllocated", "CpuRxDiscard", "ErrorLog"])
+    def test_network_processor_health_check(self, mock_session_manager: MagicMock, check: str) -> None:
+        _make_resource(NMC, mock_session_manager).network_processor_health(check)
+        mock_session_manager.post.assert_called_once_with(f"/sysbus/NMC/BCMRunner/HealthMonitor/{check}:get", {"parameters": {}}, True)
+
+    @pytest.mark.parametrize("check", ["bufferallocated", "Enable", "", "../Reboot"])
+    def test_network_processor_health_refuses_other_checks(self, mock_session_manager: MagicMock, check: str) -> None:
+        with pytest.raises(ValueError, match="check must be one of BufferAllocated, CpuRxDiscard, ErrorLog"):
+            _make_resource(NMC, mock_session_manager).network_processor_health(check)
+        mock_session_manager.post.assert_not_called()
 
     def test_bdd_uses_ws(self, mock_session_manager: MagicMock) -> None:
         svc = _make_resource(NMC, mock_session_manager)

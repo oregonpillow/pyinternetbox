@@ -981,6 +981,29 @@ def test_line_disconnections_are_a_counter() -> None:
     assert _samples(col) == {"internetbox_wan_line_disconnections_total": 2}
 
 
+def test_network_processor_failures_are_counters() -> None:
+    client = _client()
+    # Shape of NMC/BCMRunner/HealthMonitor:get on an Internet Box 5 Pro, with counts.
+    status = {"Enable": True, "FailureDate": "2026-12-04T03:12:09Z", "FailureCount": 3, "RebootCount": 1}
+    client.nmc.network_processor_health.return_value = json.dumps({"status": status})
+    col = _collector(client, "collect_network_processor")
+    col._run_callbacks()
+    text = _metrics_text(col)
+    assert "# TYPE internetbox_network_processor_failures_total counter" in text
+    assert "# TYPE internetbox_network_processor_reboots_total counter" in text
+    assert _samples(col) == {"internetbox_network_processor_failures_total": 3, "internetbox_network_processor_reboots_total": 1}
+
+
+def test_no_network_processor_metrics_without_its_health_monitor() -> None:
+    client = _client()
+    response = requests.Response()
+    response.status_code = 404
+    client.nmc.network_processor_health.side_effect = requests.HTTPError("404 Client Error", response=response)
+    col = _collector(client, "collect_network_processor")
+    col._run_callbacks()
+    assert _samples(col) == {}
+
+
 class TestPhone:
     @staticmethod
     def _line(name: str, enable: str, status: str) -> dict:
