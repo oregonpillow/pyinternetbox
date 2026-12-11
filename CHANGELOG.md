@@ -4,6 +4,20 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-11
+
+Give a Wi-Fi radio by its band, e.g. `ibox wifi radio 2.4GHz`, which finds it on any model, whatever its number or name. The exporter shows when the router is too hot, with an alert for it, and `ibox debug save-log-file --wait 600` waits until the router has saved its log file.
+
+### Added
+
+- **Wi-Fi radios by band**: `wifi.radio()`, `spectrum_info()`, `scan()`, `power()`, `latest_power()` and `per_antenna_rssi()` take a radio's band, `"2.4GHz"`, `"5GHz"` or `"6GHz"`, which finds it on any model, e.g. `ibox wifi radio 2.4GHz` or `ibox wifi power 5GHz auto`. The numbers differ between models: radio 0 is 5 GHz on an Internet Box 4, but 2.4 GHz on an Internet Box 2. Numbers and names still work.
+- **Exporter**: `internetbox_thermal_mitigation_active` is 1 while the router is too hot and its thermal mitigation is on, as its web interface warns, and the new `InternetBoxTooHot` alert in `prometheus/alerts.yml` fires after 5 minutes of it. An Internet Box 5 Pro reports its mitigation as `Monitoring` all the time, which counts as 0. The [exporter page](https://oregonpillow.github.io/pyinternetbox/exporter/#router-metrics) now also lists `internetbox_temperature_celsius`.
+- **Log file**: `debug.save_log_file(wait=600)` and `ibox debug save-log-file --wait 600` wait until the router has saved the log file, which it does after answering: an Internet Box 5 Pro took 40 seconds, and an Internet Box 2 several minutes. If it isn't saved by then, the library raises `TimeoutError`, and the CLI says so. Without `--wait`, `ibox debug save-log-file` says how to see when it's saved: `ibox debug status` shows `"FileStatus": "Ready"`.
+
+### Fixed
+
+- **Documentation**: `mitigation.status()` says which status means the router is too hot: only `Mitigation`. An Internet Box 5 Pro answers `Monitoring`, and an Internet Box 4 `Disabled`, when it isn't. Also, an Internet Box 5 Pro reached by its name, `internetbox.swisscom.ch`, through another DNS server, e.g. a Pi-hole, answers at Swisscom's public addresses, but over IPv6 only the login worked: later requests got no answer. [Routers](https://oregonpillow.github.io/pyinternetbox/reference/models/#internet-box-4-and-5-pro-differences) says so, and so does the CLI when the router doesn't answer in time.
+
 ## [0.10.0] - 2026-12-11
 
 Set a radio's transmit power to any level it supports, or to automatic, e.g. on an Internet Box 5 Pro, whose levels differ from an Internet Box 4's. The Internet Box 5 Pro's Grafana dashboard no longer replaces the Internet Box 4's, and the MCP server says when a router has no WireGuard.
@@ -256,7 +270,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.7.0...v0.8.0
