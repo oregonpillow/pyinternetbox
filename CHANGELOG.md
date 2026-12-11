@@ -4,6 +4,10 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+### Fixed
+
+- **Documentation**: the [library reference](https://oregonpillow.github.io/pyinternetbox/reference/library/) lists all of `InternetBoxClient`'s arguments, with `timeout` and `application_name`, and points to the `snapshot` and `watch` modules.
+
 ## [0.14.0] - 2026-12-11
 
 `ibox watch` shows the devices that join or leave the home network as it happens, and the new, renamed and removed ones.
