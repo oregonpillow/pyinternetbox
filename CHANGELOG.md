@@ -4,14 +4,22 @@ What's new in each release of pyinternetbox. The newest release comes first. The
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-11
+
+Set a radio's transmit power to any level it supports, or to automatic, e.g. on an Internet Box 5 Pro, whose levels differ from an Internet Box 4's. The Internet Box 5 Pro's Grafana dashboard no longer replaces the Internet Box 4's, and the MCP server says when a router has no WireGuard.
+
+### Upgrade notes
+
+- `wifi.power()` and `ibox wifi power` refuse a level the radio doesn't support, with a `ValueError`, before sending anything, e.g. 0 on an Internet Box 5 Pro. The library sent any level before. `TransmitPowerSupported` in `wifi.radio()` lists a radio's levels.
+
 ### Changed
 
-- **Wi-Fi power**: `wifi.power()` and `ibox wifi power` take the levels the radio supports (`TransmitPowerSupported` in `wifi.radio()`), e.g. 5 to 100 in steps of 5 on an Internet Box 5 Pro, and `"auto"` to let the router choose, e.g. `ibox wifi power 0 auto`. An Internet Box 2's radio was set to automatic. Other levels are refused before anything is sent, e.g. 0 on an Internet Box 5 Pro.
+- `wifi.power()` and `ibox wifi power` take every level the radio supports, e.g. 5 to 100 in steps of 5 on an Internet Box 5 Pro, and `"auto"` to let the router choose, e.g. `ibox wifi power 0 auto`. The CLI took only 0, 25, 50, 75 and 100. An Internet Box 2's radio was set to automatic.
 
 ### Fixed
 
 - **MCP server**: `remote_access` says WireGuard is "not on this router" on a router without it, e.g. an Internet Box 2, instead of showing errors.
-- **Grafana**: the Internet Box 5 Pro dashboard has its own ID and title, "Internetbox 5 Pro". It had the `Internetbox` dashboard's, so importing one replaced the other.
+- **Grafana**: the Internet Box 5 Pro dashboard, `Internetbox5pro.json`, has its own ID and title, "Internetbox 5 Pro". It had those of the `Internetbox` dashboard, so importing one replaced the other.
 
 ## [0.9.0] - 2026-12-10
 
@@ -248,7 +256,8 @@ pyinternetbox can now change the router's settings, like the switches and forms 
 
 First release: the Python library, the `ibox` CLI and a Prometheus exporter with Grafana dashboards, for Swisscom and Wingo Internet Box routers. Published on PyPI and as the Docker image `oregonpillow/pyinternetbox`.
 
-[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/oregonpillow/pyinternetbox/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/oregonpillow/pyinternetbox/compare/v0.6.0...v0.7.0
